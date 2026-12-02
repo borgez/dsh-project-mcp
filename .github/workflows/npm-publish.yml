@@ -196,20 +196,30 @@ jobs:
           # is retried rather than reported: a false alarm here, after a publish
           # that did happen, would send someone looking for a package that exists.
           #
-          # The window is ~4 minutes (24 × 10 s) because a green `npm publish`
+          # The claim is about the REGISTRY, so it is asked directly instead of
+          # through the CLI: the npm CLI answers from its packument cache first,
+          # and this job ran `pnpm install` before publishing, so `npm view` can
+          # serve the pre-publish document for its whole ~5 min
+          # stale-while-revalidate window. That is what failed v0.6.1 (run
+          # 46915528622): `npm publish` printed `+ dsh-project-mcp@0.6.1` and the
+          # read-back answered nothing for all 24 attempts, while the registry
+          # already served the version. The per-version document is immutable and
+          # does not exist until the version is live, so it is the fact this step
+          # checks.
+          #
+          # The window stays ~4 minutes (24 × 10 s) because a green `npm publish`
           # does not mean the version is already readable: npm answers the PUT
           # with the version "being processed … may take a few minutes to become
           # available", and the 25 s this step used to allow ran out exactly that
-          # way in run 37620778839 — the publish was green, the read lagged, and
-          # the step failed the release. A longer wait costs nothing on the
-          # ordinary path, where the first attempt already answers.
+          # way in run 37620778839.
           for attempt in $(seq 1 24); do
-            published="$(npm view "dsh-project-mcp@$version" version 2> /dev/null || true)"
-            if [[ "$published" == "$version" ]]; then
-              echo "npm serves dsh-project-mcp@$published"
+            code="$(curl -s -o "$RUNNER_TEMP/served.json" -w '%{http_code}' \
+              "https://registry.npmjs.org/dsh-project-mcp/$version")"
+            if [[ "$code" == "200" ]]; then
+              echo "npm serves dsh-project-mcp@$version"
               exit 0
             fi
-            echo "attempt $attempt/24: npm answers '${published}' for dsh-project-mcp@$version"
+            echo "attempt $attempt/24: the registry answers HTTP $code for dsh-project-mcp@$version"
             sleep 10
           done
           echo "::error::npm does not serve dsh-project-mcp@$version after a successful publish"

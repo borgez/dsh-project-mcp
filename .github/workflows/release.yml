@@ -211,20 +211,38 @@ jobs:
           set -euo pipefail
           version="${{ needs.version.outputs.version }}"
 
-          # `gh run list --event=workflow_dispatch --limit 1` is the newest
-          # dispatch of this workflow, and this step is the only dispatcher: the
-          # list is read immediately after the call, so the run on top is the one
-          # just started for the tag this job cut.
-          gh workflow run npm-publish.yml \
-            --ref "v$version" \
-            -f "ref=v$version"
-
-          run_id="$(gh run list \
+          # `gh workflow run` never names the run it started, and the list is
+          # eventually consistent: on v0.6.1 (run 46915274359) the read right
+          # after the dispatch still returned the PREVIOUS publish — a green
+          # 0.6.0 run — which was then watched and reported as a successful
+          # hand-off while the run this job had started (46915528622) failed.
+          # So the id present before the dispatch is the anchor: the publish is
+          # the first different id, and the wait for it is bounded.
+          previous="$(gh run list \
             --workflow=npm-publish.yml \
             --event=workflow_dispatch \
             --limit 1 \
             --json databaseId \
-            -q '.[0].databaseId')"
+            -q '.[0].databaseId // 0')"
+          gh workflow run npm-publish.yml \
+            --ref "v$version" \
+            -f "ref=v$version"
+
+          run_id="$previous"
+          for attempt in $(seq 1 30); do
+            run_id="$(gh run list \
+              --workflow=npm-publish.yml \
+              --event=workflow_dispatch \
+              --limit 1 \
+              --json databaseId \
+              -q '.[0].databaseId // 0')"
+            if [[ "$run_id" != "$previous" && "$run_id" != "0" ]]; then break; fi
+            sleep 2
+          done
+          if [[ "$run_id" == "$previous" || "$run_id" == "0" ]]; then
+            echo "::error::no new npm-publish.yml run appeared within 60 s of the dispatch"
+            exit 1
+          fi
           echo "dispatching npm-publish.yml for v$version (run $run_id)"
           echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
 

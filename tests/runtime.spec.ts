@@ -71,6 +71,12 @@ class FakeAgentCtx {
    * can clear this and retry without touching the document.
    */
   activationError: string | undefined = undefined
+  /**
+   * Defers every instance teardown until it resolves, modelling a drop that is
+   * still in flight: mcp-client keeps the `serverName` reserved until the
+   * instance's cleanups have run, not until the drop begins.
+   */
+  disposeGate: Promise<void> | undefined = undefined
   /** Definitions registered in this scope, such as the discovery tool. */
   readonly definitions = new Map<string, ToolDefinitionLike>()
   /**
@@ -204,6 +210,15 @@ class FakeAgentCtx {
   }
 
   plugin(_plugin: unknown, config: { serverName: string; command?: string }): unknown {
+    // mcp-client reserves a `serverName` for the lifetime of its instance: a
+    // second registration in one scope throws until the first one's teardown
+    // has released the name. Modelled here because that throw is exactly the
+    // failure the runtime must never provoke.
+    if (this.mounts.some((mount) => mount.name === config.serverName && !mount.disposed)) {
+      throw new Error(
+        `mcp-client: serverName "${config.serverName}" is already in use by another mcp-client instance`,
+      )
+    }
     const record: FakeMount = {
       name: config.serverName,
       config: config as unknown as Record<string, unknown>,
@@ -235,6 +250,7 @@ class FakeAgentCtx {
         }, false))
       },
       dispose: async () => {
+        if (this.disposeGate !== undefined) await this.disposeGate
         record.disposed = true
         for (const release of published.reverse()) release()
         published.length = 0
@@ -878,6 +894,38 @@ describe('ProjectMcpRuntime', () => {
     await runtime.syncNow()
     expect(shared.mounts[1]?.disposed).toBe(true)
     expect(runtime.snapshot().projects[0]?.rows).toEqual([])
+  })
+
+  it('never registers a replacement while the previous instance still holds its name', async () => {
+    const project = makeProject({ alpha: { command: 'npx', args: ['-y', 'alpha'] } })
+    const { runtime, scopes } = harness()
+    const first = fakeAgent('session-1', project.session)
+    const second = fakeAgent('session-2', project.session)
+    runtime.attach(new FakeScope([first.agent, second.agent]))
+    await runtime.syncNow()
+    const shared = projectScope(scopes, project.root)
+    expect(shared.mounts).toHaveLength(1)
+
+    // `runPass` reconciles both sessions of the project in parallel, so the
+    // second pass reaches the changed declaration while the first is still
+    // disposing the old instance. The name belongs to the old instance until
+    // its teardown finishes, so nothing may register over it.
+    let release!: () => void
+    shared.disposeGate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    rewrite(project.root, { alpha: { command: 'npx', args: ['-y', 'alpha@2'] } })
+    const pass = runtime.syncNow()
+    await sleep(20)
+    expect(shared.mounts.filter((mount) => !mount.disposed)).toHaveLength(1)
+    expect(runtime.snapshot().projects[0]?.rows.every((row) => row.status !== 'error')).toBe(true)
+
+    release()
+    await pass
+    await waitFor(() => shared.mounts.length === 2)
+    expect(shared.mounts.filter((mount) => !mount.disposed)).toHaveLength(1)
+    expect(shared.mounts[1]?.config.args).toEqual(['-y', 'alpha@2'])
+    expect(runtime.snapshot().projects[0]?.rows[0]?.status).toBe('active')
   })
 
   it('keeps projects isolated and never leaks a server across sessions', async () => {

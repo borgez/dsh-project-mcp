@@ -415,6 +415,8 @@ export interface AgentMounts {
 interface MountFiber {
   dispose(): unknown
   await?(): Promise<unknown>
+  /** The in-flight load/unload transition, as Cordis publishes it on every fiber. */
+  inertia?: Promise<void> | undefined
 }
 
 /** Result of a bounded wait on a fiber operation. */
@@ -579,6 +581,13 @@ interface MountedInstance {
   stalled: boolean
   /** `true` when activation itself failed, so no retry can revive this fiber. */
   failed: boolean
+  /**
+   * The in-flight drop of this instance, when one is running. The mount stays in
+   * the home's map until the fiber confirms its `serverName` is free, so a
+   * second pass that drops the same name joins this promise instead of
+   * disposing and logging twice.
+   */
+  disposing: Promise<void> | undefined
 }
 
 /**
@@ -2093,10 +2102,13 @@ export class ProjectMcpRuntime {
         )
       }
     }
-    // The record itself stays while a session is still bound to this root: a
-    // pass mounting concurrently (a session disposed while another one turns)
-    // would otherwise create a second record — and a second instance — for one
-    // root. `sweepProjects` forgets it once nothing is bound any more.
+    // A drop the wait above could not confirm kept its record so no pass would
+    // register over the live instance; the scope teardown has disposed that
+    // instance now, so the slot goes with it. The project record itself stays
+    // while a session is still bound to this root: a pass mounting concurrently
+    // (a session disposed while another one turns) would otherwise create a
+    // second record — and a second instance — for one root.
+    project.mounts.clear()
     this.sweepProjects()
   }
 
@@ -2768,6 +2780,10 @@ export class ProjectMcpRuntime {
   ): void {
     const config = entry.config
     if (config === undefined) return
+    // One live instance per name per home, whatever called in: the map is the
+    // only evidence every pass has, and `set` over a live record would orphan
+    // that instance together with its `serverName` reservation.
+    if (home.mounts.has(name)) return
     const runtimeName = runtimeNameOf(entry, alias)
     const mount: MountedInstance = {
       name,
@@ -2785,6 +2801,7 @@ export class ProjectMcpRuntime {
       startedAt: Date.now(),
       stalled: false,
       failed: false,
+      disposing: undefined,
     }
     home.mounts.set(name, mount)
     // The row turns `connecting` the moment the mount exists; announcing it here
@@ -3597,12 +3614,37 @@ export class ProjectMcpRuntime {
     }
   }
 
+  /**
+   * Drop one instance, and free its `serverName` for a replacement only once the
+   * instance has confirmed the release.
+   *
+   * The home's map is the only evidence a pass has about which names are live:
+   * `runPass` reconciles every session of a project in parallel, so two passes
+   * of one home can reach the same declaration at the same time. Removing the
+   * record before the old fiber's teardown released its name let the other pass
+   * register a second `mcp-client` in a scope that still reserved that
+   * `serverName` — the "serverName … is already in use" failure, with the row
+   * left `error` while the previous instance kept running. A second drop of the
+   * same instance joins the first instead of logging and disposing twice.
+   * @param home - the home the instance belongs to.
+   * @param name - declared `serverName` to drop.
+   * @param reason - why it is going away; the line is written before the wait.
+   */
   private async unmount(home: MountHome, name: string, reason: CodedText): Promise<void> {
     const mount = home.mounts.get(name)
     if (mount === undefined) return
-    home.mounts.delete(name)
+    if (mount.disposing !== undefined) return mount.disposing
     this.logUnmount(home, mount, reason)
-    await this.disposeFiber(mount)
+    const task = (async () => {
+      const released = await this.disposeFiber(mount)
+      // A teardown that outlasted the wait keeps the record: the slot is still
+      // occupied, so no pass may register a replacement over the live instance.
+      if (released && home.mounts.get(name) === mount) home.mounts.delete(name)
+    })().finally(() => {
+      mount.disposing = undefined
+    })
+    mount.disposing = task
+    return task
   }
 
   /**
@@ -3657,17 +3699,42 @@ export class ProjectMcpRuntime {
     }
   }
 
-  private async disposeFiber(mount: MountedInstance): Promise<void> {
+  /**
+   * Dispose one instance and answer whether its `serverName` is free again.
+   *
+   * `fiber.dispose()` is not enough on its own: a disposer another owner already
+   * claimed resolves at once, and the instance's own cleanups — the one that
+   * releases the `serverName` — run on the fiber's transition, not on that call.
+   * Following `fiber.inertia` is what `dsh-scope`'s `quiesceFiber` does for the
+   * same reason, and it is what makes "the drop is done" mean "the name is
+   * free". The wait is still bounded by `connectTimeoutMs`: a teardown whose
+   * `apply` never settles keeps its fiber and its reservation, and the caller
+   * must leave the record in place rather than register over a live instance.
+   * @param mount - the mount whose instance is going away.
+   * @returns `true` once the instance released its name, `false` when the
+   *   teardown outlasted the wait and the mount kept its fiber.
+   */
+  private async disposeFiber(mount: MountedInstance): Promise<boolean> {
     const fiber = mount.fiber
-    mount.fiber = undefined
-    if (fiber === undefined) return
+    if (fiber === undefined) return true
     const outcome = await this.waitFor(
       `disposal of ${mount.name}`,
-      Promise.resolve().then(() => fiber.dispose()),
+      (async () => {
+        await fiber.dispose()
+        while (fiber.inertia !== undefined) await fiber.inertia
+      })(),
     )
+    if (outcome.kind === 'timeout') {
+      this.ctx.logger.warn(
+        `project-mcp: ${mount.name} is still unloading after ${formatSeconds(this.config.connectTimeoutMs)}; it keeps its serverName until a later retry finishes the drop`,
+      )
+      return false
+    }
     if (outcome.kind === 'failed') {
       this.ctx.logger.warn(`project-mcp: disposing ${mount.name} failed: ${errorText(outcome.error)}`)
     }
+    mount.fiber = undefined
+    return true
   }
 
   /**

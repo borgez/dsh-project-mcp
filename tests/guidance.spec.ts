@@ -173,6 +173,27 @@ describe('buildGuidance', () => {
     expect(text).toContain(`\`${SEARCH_TOOL_NAME}\``)
   })
 
+  it('names the hidden foreign family and the search that brings it back', () => {
+    const text = buildGuidance({
+      servers: [server('memory', { tools: ['recall'] })],
+      offered: ['recall'],
+      hiddenCount: 20,
+      hiddenPatterns: ['android_*', 'ego_*'],
+    })
+
+    expect(text).toContain('20 tool(s) registered by other plugins are hidden')
+    expect(text).toContain('`android_*`')
+    expect(text).toContain('`ego_*`')
+    expect(text).toContain(`\`${SEARCH_TOOL_NAME}\``)
+    // Nothing hidden: no paragraph claiming otherwise.
+    expect(buildGuidance({
+      servers: [server('memory', { tools: ['recall'] })],
+      offered: ['recall'],
+      hiddenCount: 0,
+      hiddenPatterns: ['android_*'],
+    })).not.toContain('registered by other plugins are hidden')
+  })
+
   it('tells the model to search once and report the gap instead of guessing', () => {
     const text = buildGuidance({
       servers: [server('memory', { tools: ['recall', 'store'] })],

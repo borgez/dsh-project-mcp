@@ -25,7 +25,8 @@ import * as mcpClient from '@deepseek-ai/dsh-mcp-client'
 import { bindScopeParent, createScope, scopeOf } from '@deepseek-ai/dsh-scope'
 import type { Scope, ScopeParentBinding } from '@deepseek-ai/dsh-scope'
 import type { Context } from '@deepseek-ai/cordis'
-import { ForwardBatch, forwardProjectTools, projectToolNames } from './bridge.ts'
+import { ForwardBatch, forwardProjectTools, projectToolNames, sameNameSet } from './bridge.ts'
+import { hiddenNamesOf, matchToolName } from './hide.ts'
 import type { BridgeContextLike, BridgeRegistryLike } from './bridge.ts'
 import {
   DEFAULT_ACTIVATION_ENABLED,
@@ -252,6 +253,12 @@ export interface RuntimeConfig {
    * surface, however small.
    */
   activationToolBudgetChars?: number
+  /**
+   * Name patterns of tools other plugins register, kept out of a session's
+   * request until that session activates them. Read against the registry's
+   * global view; `*` is the only wildcard. Empty masks nothing.
+   */
+  hiddenTools?: readonly string[]
   /**
    * Permit writes to the documents of the `globalFiles` list. Off by default:
    * a global write needs both this switch and an explicit per-write `consent`,
@@ -790,6 +797,19 @@ interface AgentState {
    */
   guidanceDispose: (() => void) | undefined
   /**
+   * The foreign-family mask this session installed (`hiddenTools`), with the
+   * names it denies. `undefined` while nothing is masked — no patterns, no
+   * activation, a direct presentation, or a route that cannot re-declare.
+   */
+  hidden: { names: ReadonlySet<string>; dispose: () => void } | undefined
+  /**
+   * Disposer of the `tools/change` subscription that keeps the mask level with
+   * a host plugin that mounts or drops its tools after the session started.
+   */
+  hiddenWatch: (() => void) | undefined
+  /** Whether a mask refresh is already queued for this session. */
+  hiddenQueued: boolean
+  /**
    * Context-driven offer window (BM25 task ranking + sticky names). Kept next
    * to `activation` so a re-minted scope of the same session resumes the offers
    * it was showing instead of starting over — the same reason the activation
@@ -882,6 +902,15 @@ export class ProjectMcpRuntime {
   private readonly listeners = new Set<(change: SnapshotChange) => void>()
   /** Changes announced so far; the picture a stream opens on is revision `0`. */
   private revision = 0
+  /**
+   * Host-plane tools a `hiddenTools` pattern selects, cached with the registry
+   * revision they were read at. The registry's global view deep-clones every
+   * definition's schema, and the session mask compares against it on every
+   * assembly and every `tools/change`.
+   */
+  private foreignCache: { revision: number; schemas: ToolSchemaLike[] } | undefined = undefined
+  /** Registry revision: bumped by every `tools/change` a masked session sees. */
+  private foreignRevision = 0
   /** JSON of the last announced picture, so an unchanged pass announces nothing. */
   private announced: string | undefined
   /**
@@ -1162,7 +1191,7 @@ export class ProjectMcpRuntime {
       const mounted = this.visibleSchemas(state)
       if (mounted.length === 0) return undefined
       const activationEnabled = this.config.activationEnabled ?? DEFAULT_ACTIVATION_ENABLED
-      return toolsFor({
+      const row = toolsFor({
         sessionId: state.agent.id,
         mounted,
         activation: activationEnabled ? this.seedActivation(state) : state.activation,
@@ -1175,6 +1204,17 @@ export class ProjectMcpRuntime {
           ? {}
           : { budgetChars: this.config.activationToolBudgetChars }),
       })
+      if (row === undefined || state.hidden === undefined) return row
+      // The foreign mask lives outside the mounted surface, so it rides along as
+      // its own field: a panel that folded it into `deferred` would claim the
+      // project mounted tools it never declared.
+      const hidden = [...state.hidden.names]
+      if (hidden.length === 0) return row
+      return {
+        ...row,
+        hidden,
+        hiddenPatterns: [...(this.config.hiddenTools ?? [])],
+      }
     } catch (error) {
       this.ctx.logger.warn(
         `project-mcp: reading the tool presentation of session ${state.agent.id} failed: ${errorText(error)}`,
@@ -1443,6 +1483,192 @@ export class ProjectMcpRuntime {
     for (const state of this.states.values()) {
       if (state.projectRoot !== projectRoot) continue
       state.bridge?.batch.note()
+      this.refreshHidden(state)
+    }
+  }
+
+  /**
+   * Whether `hiddenTools` applies to one session right now.
+   *
+   * The setting is opt-in, and every other answer it depends on is the one the
+   * MCP presentation already reads: an activation-off deployment has no way to
+   * bring a hidden tool back, and a route without tool updates cannot declare
+   * one later, so hiding there would be permanent. `direct` promises that
+   * nothing is deferred, and a mask is the harsher version of deferral.
+   * @param state - the session being masked.
+   * @returns whether the mask should exist.
+   */
+  private hidingActive(state: AgentState): boolean {
+    if ((this.config.hiddenTools ?? []).length === 0) return false
+    if (!(this.config.activationEnabled ?? DEFAULT_ACTIVATION_ENABLED)) return false
+    if (state.toolUpdate === false) return false
+    return this.policyFor(state.projectRoot).mode !== 'direct'
+  }
+
+  /**
+   * The host-plane schemas the configured patterns select, read from the
+   * registry's global view.
+   *
+   * These tools are inherited, never registered in a session's layer, so a
+   * session's own view cannot answer the question — and reading it there would
+   * also pick up this plugin's own forwarders. The result is cached against a
+   * revision bumped on `tools/change`, because a host plugin that mounts later
+   * is exactly the case the mask has to notice.
+   * @returns the matched schemas, in registry order.
+   */
+  private foreignCatalog(): ToolSchemaLike[] {
+    const patterns = this.config.hiddenTools ?? []
+    if (patterns.length === 0) return []
+    const cached = this.foreignCache
+    if (cached !== undefined && cached.revision === this.foreignRevision) return cached.schemas
+    let schemas: ToolSchemaLike[] = []
+    try {
+      const tools = this.ctx.tools as { schemas(scope?: object): ToolSchemaLike[] }
+      schemas = tools.schemas().filter((schema) =>
+        patterns.some((pattern) => matchToolName(schema.name, pattern)))
+    } catch (error) {
+      // A registry that cannot be read is not a reason to mask something else:
+      // the last answer stands rather than being replaced by "nothing".
+      this.ctx.logger.warn(`project-mcp: reading the host tool catalog failed: ${errorText(error)}`)
+      return cached?.schemas ?? []
+    }
+    this.foreignCache = { revision: this.foreignRevision, schemas }
+    return schemas
+  }
+
+  /**
+   * The host-plane schemas this session may still ask for back: the configured
+   * patterns minus what it already offers.
+   *
+   * The catalogue is what a search and the context tier rank against, so a
+   * masked tool is still discoverable by name and description — which is the
+   * whole point of masking it rather than dropping it. Absent when masking is
+   * off for this session.
+   * @param state - the session whose catalogue is asked for.
+   * @returns the masked schemas, or none when nothing is masked.
+   */
+  private hiddenCatalog(state: AgentState): ToolSchemaLike[] {
+    if (!this.hidingActive(state)) return []
+    const offered = this.offeredNamesOf(state)
+    return this.foreignCatalog().filter((schema) => !offered.has(schema.name))
+  }
+
+  /**
+   * Rebuild the session's foreign-family mask from the live registry.
+   *
+   * The new mask is installed **before** the old one is released: restrictions
+   * intersect, so the overlap can only narrow the visible surface — releasing
+   * first would let a step in between see every hidden tool. A no-op when the
+   * set did not move, which is what keeps a burst of `tools/change` from
+   * rewriting the request prefix on every registration.
+   * @param state - the session whose mask is being kept level.
+   */
+  private refreshHidden(state: AgentState): void {
+    if (!this.hidingActive(state)) {
+      this.releaseHiddenMask(state)
+      return
+    }
+    const scope = state.scope
+    if (scope === undefined) {
+      this.releaseHiddenMask(state)
+      return
+    }
+    const names = hiddenNamesOf({
+      available: this.foreignCatalog().map((schema) => schema.name),
+      patterns: this.config.hiddenTools ?? [],
+      offered: this.offeredNamesOf(state),
+      exempt: new Set([SEARCH_TOOL_NAME]),
+    })
+    if (names.length === 0) {
+      this.releaseHiddenMask(state)
+      return
+    }
+    if (sameNameSet(state.hidden?.names, new Set(names))) return
+    const tools = scope.ctx.get('tools') as
+      | { restrict?(filter: { deny: readonly string[] }): () => void }
+      | undefined
+    if (typeof tools?.restrict !== 'function') return
+    let dispose: () => void
+    try {
+      dispose = tools.restrict({ deny: names })
+    } catch (error) {
+      // The registry refuses a name it does not resolve (a host tool that just
+      // went away), and a mask that cannot be installed must leave the old one
+      // standing rather than unmasking everything.
+      this.ctx.logger.warn(
+        `project-mcp: masking the foreign tools of session ${state.agent.id} failed: ${errorText(error)}`,
+      )
+      return
+    }
+    const previous = state.hidden
+    state.hidden = { names: new Set(names), dispose }
+    this.releaseMask(previous, state)
+  }
+
+  /**
+   * Queue one mask refresh for a session, and note the registry moved.
+   *
+   * The revision moves on the event, not in the queued pass, so a burst of
+   * registrations between two passes costs exactly one cache miss. The pass is
+   * queued because registering announces itself: a refresh driven from inside
+   * that announcement would read the registry while it is still being built.
+   * @param state - the session to refresh.
+   */
+  private scheduleHiddenRefresh(state: AgentState): void {
+    this.foreignRevision += 1
+    if (state.hiddenQueued) return
+    state.hiddenQueued = true
+    queueMicrotask(() => {
+      state.hiddenQueued = false
+      if (this.disposed || this.states.get(state.agent.id) !== state) return
+      this.refreshHidden(state)
+    })
+  }
+
+  /**
+   * Drop the session's mask and its `tools/change` subscription. Idempotent;
+   * called wherever the session's wiring is released.
+   * @param state - the session to unmask.
+   */
+  private releaseHidden(state: AgentState): void {
+    this.releaseHiddenMask(state)
+    const detach = state.hiddenWatch
+    state.hiddenWatch = undefined
+    if (detach === undefined) return
+    try {
+      detach()
+    } catch (error) {
+      this.ctx.logger.warn(
+        `project-mcp: releasing the tool mask of session ${state.agent.id} failed: ${errorText(error)}`,
+      )
+    }
+  }
+
+  /**
+   * Lift one session's mask, keeping any subscription. A no-op when nothing is
+   * masked, so the callers do not have to know which of the reasons applied.
+   * @param state - the session to unmask.
+   */
+  private releaseHiddenMask(state: AgentState): void {
+    const hidden = state.hidden
+    state.hidden = undefined
+    if (hidden !== undefined) this.releaseMask(hidden, state)
+  }
+
+  /**
+   * Run one mask's exact releaser, containing a failure: a throw here must not
+   * leave the session without the mask it is trying to replace.
+   * @param hidden - the mask to lift, when one was installed.
+   * @param state - the session it belonged to, for the warning.
+   */
+  private releaseMask(hidden: AgentState['hidden'], state: AgentState): void {
+    if (hidden === undefined) return
+    try {
+      hidden.dispose()
+    } catch (error) {
+      this.ctx.logger.warn(
+        `project-mcp: lifting the tool mask of session ${state.agent.id} failed: ${errorText(error)}`,
+      )
     }
   }
 
@@ -1502,6 +1728,9 @@ export class ProjectMcpRuntime {
       // mind — or a session that was mounted before its first step — re-presents
       // on the queue rather than inside whoever asked.
       state.bridge?.batch.note()
+      // The foreign mask reads the same capability: a route without tool
+      // updates cannot bring a hidden name back, so it must not hide one.
+      this.refreshHidden(state)
     } catch (error) {
       // A route that cannot describe itself is not a reason to fail a session;
       // the previous answer (or none) stands.
@@ -1915,6 +2144,9 @@ export class ProjectMcpRuntime {
       steps: new Map(),
       activationDispose: undefined,
       guidanceDispose: undefined,
+      hidden: undefined,
+      hiddenWatch: undefined,
+      hiddenQueued: false,
       auto: undefined,
       routeKey: undefined,
       toolUpdate: undefined,
@@ -1982,6 +2214,7 @@ export class ProjectMcpRuntime {
     state.issues = []
     state.activation = undefined
     state.auto = undefined
+    this.releaseHidden(state)
     await this.detach(state, reason)
   }
 
@@ -2209,6 +2442,7 @@ export class ProjectMcpRuntime {
   private releaseWiring(state: AgentState): void {
     this.releaseGuidance(state)
     this.releaseActivation(state)
+    this.releaseHidden(state)
   }
 
   /**
@@ -3306,7 +3540,12 @@ export class ProjectMcpRuntime {
         // `deferLoading`), so every move of the offered set re-applies it there.
         // `note` and not `sync`: the pass belongs off the caller's stack, and a
         // burst of activation settles in one queued pass.
-        onOfferedChanged: () => state.bridge?.batch.note(),
+        onOfferedChanged: () => {
+          state.bridge?.batch.note()
+          // The foreign mask reads the same offered set the forwarders do, so a
+          // search or a context offer has to lift its names here too.
+          this.refreshHidden(state)
+        },
         // The step the session is on, read when a search activates names: the
         // wiring keeps no counter of its own, because an activation outlives
         // the scope the wiring lives in and its stamp has to outlive it too.
@@ -3344,6 +3583,23 @@ export class ProjectMcpRuntime {
         `project-mcp: activation wiring failed for session ${agent.id}: ${errorText(error)}`,
       )
     }
+    // A configured foreign family is masked on the same scope, and only when
+    // activation is on: the discovery tool is the one way back in. The
+    // subscription keeps the mask level with a host plugin that mounts later;
+    // it exists only for a deployment that configured the setting.
+    if ((this.config.hiddenTools ?? []).length === 0) return
+    try {
+      const detach = (scope.ctx as unknown as ActivationContextLike).on(
+        'tools/change',
+        () => this.scheduleHiddenRefresh(state),
+      )
+      state.hiddenWatch = typeof detach === 'function' ? detach as () => void : () => undefined
+    } catch (error) {
+      this.ctx.logger.warn(
+        `project-mcp: subscribing to tool changes for session ${agent.id} failed: ${errorText(error)}`,
+      )
+    }
+    this.refreshHidden(state)
   }
 
   /**
@@ -3374,9 +3630,13 @@ export class ProjectMcpRuntime {
    */
   private activationCandidates(state: AgentState): ToolSchemaLike[] {
     const servers = this.runtimeNamesOf(state)
-    if (servers.size === 0) return []
-    return this.mountedSchemas(state)
-      .filter((schema) => matchServer(schema.name, servers) !== undefined)
+    const mounted = servers.size === 0
+      ? []
+      : this.mountedSchemas(state).filter((schema) => matchServer(schema.name, servers) !== undefined)
+    // A masked host tool is part of the catalogue this session ranks and
+    // searches: masking it from the request without keeping it discoverable
+    // would make the setting a deletion.
+    return [...mounted, ...this.hiddenCatalog(state)]
   }
 
   /**
@@ -3564,6 +3824,11 @@ export class ProjectMcpRuntime {
         // names line below must send the model through the search instead of
         // promising a call that would answer "unknown tool".
         directCalls: state.toolUpdate !== false,
+        // The other plane this plugin masks: a tool another plugin registered
+        // is invisible until a search names it, so the section has to say the
+        // family exists and how to reach it.
+        hiddenCount: this.hiddenCatalog(state).length,
+        hiddenPatterns: this.config.hiddenTools ?? [],
       })
     } catch (error) {
       this.ctx.logger.warn(

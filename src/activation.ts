@@ -1218,7 +1218,7 @@ export function createSearchTool(options: SearchToolOptions): ToolDefinitionLike
   return {
     name: SEARCH_TOOL_NAME,
     description:
-      'Search the MCP tools this session sees and activate every match, so the activated tools are offered directly from the next model step on. Use it when the tool you need is not listed: a tool it activates joins the offered list from the next model step on, and until then only the tools already listed are reliable. `query` matches tool names and descriptions — case-insensitive, each word on its own, so separate keywords (`issue update`) find what a whole sentence does not; `limit` caps how many matches are activated.',
+      'Search the MCP tools this session sees — including tools other plugins registered that this deployment hides — and activate every match, so the activated tools are offered directly from the next model step on. Use it when the tool you need is not listed: a tool it activates joins the offered list from the next model step on, and until then only the tools already listed are reliable. `query` matches tool names and descriptions — case-insensitive, each word on its own, so separate keywords (`issue update`) find what a whole sentence does not; `limit` caps how many matches are activated.',
     parameters: {
       type: 'object',
       properties: {

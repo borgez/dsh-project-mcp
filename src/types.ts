@@ -455,6 +455,21 @@ export interface SessionTools {
    * nothing, so both report `false` however large the mounted surface is.
    */
   readonly deferring: boolean
+  /**
+   * Names this session masks because another plugin registered them and this
+   * deployment lists them in `hiddenTools`, sorted. They are not part of
+   * {@link SessionTools.mounted}: they belong to other plugins' tool catalogs,
+   * cost the request while visible, and are lifted one name at a time through
+   * `mcp_search_tools`. Absent when nothing is masked, so a panel that does not
+   * know `hiddenTools` renders exactly what it did before.
+   */
+  readonly hidden?: readonly string[]
+  /**
+   * The configured `hiddenTools` patterns that selected {@link SessionTools.hidden},
+   * as written: the panel says "20 hidden (android_*, ego_*)" rather than
+   * leaving the reader to find the profile document.
+   */
+  readonly hiddenPatterns?: readonly string[]
 }
 
 /** How one project's MCP tools are offered to the model. */

@@ -88,6 +88,14 @@ class FakeAgentCtx {
   /** Event listeners this scope installed, keyed by event name. */
   readonly listeners = new Map<string, ListenerLike[]>()
   /**
+   * Masks installed on this scope through `tools.restrict()`, oldest first.
+   *
+   * Restrictions intersect and only mask inherited tools, so the double keeps
+   * them as a list: a test reads the mask the session would apply and the
+   * disposer a release is expected to call.
+   */
+  readonly restrictions: { allow?: readonly string[]; deny?: readonly string[] }[] = []
+  /**
    * Every definition this scope's own layer holds: its published names, its own
    * registrations (the discovery tool), and the bridge's forwarders. The
    * registry resolves a scope by merging these, so the double hands out
@@ -148,10 +156,48 @@ class FakeAgentCtx {
     }
   }
 
+  /**
+   * Registration conditions, by definition identity.
+   *
+   * The harness evaluates a conditional registration's `when` once per model
+   * step and leaves a false tool out of the executor's description and out of
+   * dispatch. The double mirrors that in {@link resolvedNames} and
+   * {@link callTool}, which is how a test reads "the model does not see it".
+   */
+  private readonly conditions = new WeakMap<ToolDefinitionLike, () => boolean>()
+
   readonly tools = {
-    register: (definition: ToolDefinitionLike): (() => void) =>
-      this.insert(definition, (definition as unknown as Record<symbol, unknown>)[FORWARDED_TO] !== undefined),
+    register: (definition: ToolDefinitionLike, options?: { when?: () => boolean }): (() => void) => {
+      if (options?.when !== undefined) this.conditions.set(definition, options.when)
+      return this.insert(definition, (definition as unknown as Record<symbol, unknown>)[FORWARDED_TO] !== undefined)
+    },
     schemas: (): ToolSchemaLike[] => this.ownDefinitions(),
+    /**
+     * Install one mask, as `ctx.tools.restrict()` does. The registry refuses a
+     * global context and an unknown name; the double only records what it was
+     * asked, because both refusals belong to the harness it stands in for.
+     * @param filter - deny/allow mask.
+     * @returns the exact disposer that lifts it.
+     */
+    restrict: (filter: { allow?: readonly string[]; deny?: readonly string[] }): (() => void) => {
+      const record = { ...filter }
+      this.restrictions.push(record)
+      return () => {
+        const at = this.restrictions.indexOf(record)
+        if (at >= 0) this.restrictions.splice(at, 1)
+      }
+    },
+  }
+
+  /**
+   * The names this scope's own layer declares, with every condition evaluated
+   * as the executor's per-step description evaluates it.
+   * @returns the registered names a false condition leaves out.
+   */
+  resolvedNames(): string[] {
+    return this.ownDefinitions()
+      .filter((definition) => this.conditions.get(definition)?.() !== false)
+      .map((definition) => definition.name)
   }
 
   /**
@@ -195,9 +241,16 @@ class FakeAgentCtx {
     if (names.includes('tools')) this.toolsInjected = true
   }
 
-  /** Resolve one service as a scope context does: only what the scope injects. */
+  /**
+   * Resolve one service as a scope context does.
+   *
+   * `get` is the injection-free read (`ctx.tools` is the one that throws on an
+   * undeclared service), and it is what the plugin uses on a minted session
+   * scope — the same read the bridge makes. `toolsInjected` still records the
+   * plugin's declaration, it just does not gate this lookup.
+   */
   get(name: string): unknown {
-    if (name !== 'tools' || !this.toolsInjected) return undefined
+    if (name !== 'tools') return undefined
     return this.tools
   }
 
@@ -206,6 +259,9 @@ class FakeAgentCtx {
     const forwarded = this.forwarded.get(name)
     const definition = forwarded?.definition ?? this.definitions.get(name)
     if (definition === undefined) throw new Error(`${name} is not registered in this scope`)
+    // A step admits only what its resolved set names; a conditional tool whose
+    // condition answers false never reaches dispatch.
+    if (this.conditions.get(definition)?.() === false) throw new Error(`unknown tool "${name}"`)
     return await definition.execute(args, undefined)
   }
 
@@ -353,6 +409,11 @@ function harness(
    * the capability stays unknown and the presentation keeps its deferral path.
    */
   route?: { toolUpdate?: string },
+  /**
+   * Tools other plugins registered at the host scope, visible to every session
+   * and to the registry's global read. This is the plane `hiddenTools` masks.
+   */
+  globalTools: ToolDefinitionLike[] = [],
 ) {
   /**
    * Activation failure armed for the project scopes this runtime mints next. A
@@ -433,9 +494,12 @@ function harness(
     // `mountedSchemas`), which is the project's key for every session — the
     // agent's key when it is its own home no longer exists.
     tools: {
-      schemas: (key: object) => {
+      schemas: (key?: object) => {
         schemasCalls.count += 1
-        return [...viewOf(key).values()].map((definition) => ({
+        // No key is the registry's global view: everything the host plane
+        // registered, which is the set a `hiddenTools` pattern selects from.
+        const definitions = key === undefined ? globalTools : [...viewOf(key).values()]
+        return definitions.map((definition) => ({
           name: definition.name,
           description: definition.description,
           parameters: definition.parameters,
@@ -495,6 +559,17 @@ function harness(
     for (const double of minted) double.activationError = error
   }
   return { runtime, scopes, warnings, schemasCalls, changes, projectDouble, armActivationFailure, store }
+}
+
+/** One tool another plugin registered at the host scope. */
+function foreignTool(name: string): ToolDefinitionLike {
+  return {
+    name,
+    description: `${name} tool`,
+    parameters: {},
+    output: { schema: {}, render: () => [] },
+    execute: async () => ({}),
+  }
 }
 
 function config(overrides: Partial<RuntimeConfig> = {}): RuntimeConfig {
@@ -693,10 +768,10 @@ describe('ProjectMcpRuntime', () => {
     expect(await scopes.doubleOf(second.agent)?.callTool('mcp__alpha__tool', {})).toEqual({ server: 'alpha' })
   })
 
-  it('presents the mounted surface as deferred forwarders, so an activation lands where the request reads it', async () => {
+  it('keeps a deferred forwarder out of the declared set, and an activation declares it again', async () => {
     const project = makeProject({ alpha: { command: 'npx' } })
     // A zero budget defers the whole surface: the schema must leave the model's
-    // tool list while the registry keeps the tool admitted for dispatch.
+    // tool list, not merely carry a marker one adapter understands.
     const { runtime, scopes } = harness([], { activationToolBudgetChars: 0 })
     const { agent } = fakeAgent('session-1', project.session)
     bindScopeParent(agent, { agentPreset: 'standard' })
@@ -705,31 +780,30 @@ describe('ProjectMcpRuntime', () => {
     await runtime.syncNow()
 
     const ctx = scopes.doubleOf(agent)
-    /** The registered forwarder of one name, as the registry resolves it. */
-    const forwarded = (name: string): { deferLoading?: true } | undefined =>
-      ctx?.forwarded.get(name)?.definition as { deferLoading?: true } | undefined
-
-    expect(forwarded('mcp__alpha__tool')?.deferLoading).toBe(true)
-    // Hidden, not unregistered: the exact-name call still executes the
-    // project's own definition, which is the contract the flag must not break.
-    expect(await ctx?.callTool('mcp__alpha__tool', {})).toEqual({ server: 'alpha' })
+    // Registered, so the layer holds the name and activation can declare it
+    // again without a second registration...
+    expect(sessionNames(scopes, agent)).toEqual(['mcp__alpha__tool'])
+    // ...but not declared, and therefore not dispatchable: the request names no
+    // such tool, whatever adapter carries it.
+    expect(ctx?.resolvedNames()).not.toContain('mcp__alpha__tool')
+    await expect(ctx?.callTool('mcp__alpha__tool', {})).rejects.toThrow('unknown tool')
     // The way back in is declared, and never deferred itself.
     expect(ctx?.definitions.has(SEARCH_TOOL_NAME)).toBe(true)
-    expect(forwarded(SEARCH_TOOL_NAME)).toBeUndefined()
 
     // An activation moves the presentation. The pass is queued, not run on the
     // caller's stack, so it lands after the microtask the note schedules.
     await ctx?.callTool(SEARCH_TOOL_NAME, { query: 'alpha' })
     await sleep(1)
-    expect(forwarded('mcp__alpha__tool')?.deferLoading).toBeUndefined()
+    expect(ctx?.resolvedNames()).toContain('mcp__alpha__tool')
     expect(await ctx?.callTool('mcp__alpha__tool', {})).toEqual({ server: 'alpha' })
   })
 
   it('forwards only what it offers on a route that cannot declare a tool later', async () => {
     const project = makeProject({ alpha: { command: 'npx' } })
-    // A hand-declared provider resolves without `toolUpdate`: the harness strips
-    // the deferral marker and sends the whole declaration list, so marking a
-    // tool deferred there would cost its schema and hide nothing.
+    // A hand-declared provider resolves without `toolUpdate`: the harness sends
+    // the complete declaration list it started with, so a tool declared later
+    // could never be shown — the forwarder list itself has to be the
+    // presentation there.
     const { runtime, scopes } = harness([], { activationToolBudgetChars: 0 }, [], {})
     const { agent } = fakeAgent('session-1', project.session)
     bindScopeParent(agent, { agentPreset: 'standard' })
@@ -739,17 +813,14 @@ describe('ProjectMcpRuntime', () => {
 
     const ctx = scopes.doubleOf(agent)
     const forwarded = (): string[] => [...(ctx?.forwarded.keys() ?? [])]
-    /** The registered forwarder of one name, as the registry resolves it. */
-    const definitionOf = (name: string): { deferLoading?: true } | undefined =>
-      ctx?.forwarded.get(name)?.definition as { deferLoading?: true } | undefined
     // The mount runs before any step, so the route is still unknown and the
-    // session starts on the deferral path: declared, marked, one fat request.
+    // session starts on the condition path: registered, not declared.
     expect(forwarded()).toEqual(['mcp__alpha__tool'])
-    expect(definitionOf('mcp__alpha__tool')?.deferLoading).toBe(true)
+    expect(ctx?.resolvedNames()).not.toContain('mcp__alpha__tool')
 
     // The first step is where the route is learned; the queued pass then drops
-    // the forwarder entirely, because a marker this route strips would leave the
-    // schema in the request and hide nothing.
+    // the forwarder entirely, because declaration changes cannot reach this
+    // route at all.
     await scope.step(agent, { provider: 'litellm', model: 'deepseek/deepseek-v4-flash' })
     await sleep(1)
     expect(forwarded()).toEqual([])
@@ -759,9 +830,103 @@ describe('ProjectMcpRuntime', () => {
     await ctx?.callTool(SEARCH_TOOL_NAME, { query: 'alpha' })
     await sleep(1)
     expect(forwarded()).toEqual(['mcp__alpha__tool'])
-    // Registered, so it is a normal declaration — no marker to strip.
-    expect(ctx?.forwarded.get('mcp__alpha__tool')?.definition).not.toHaveProperty('deferLoading')
+    expect(ctx?.resolvedNames()).toContain('mcp__alpha__tool')
     expect(await ctx?.callTool('mcp__alpha__tool', {})).toEqual({ server: 'alpha' })
+  })
+
+  it('masks a configured foreign family in the session and lifts the mask on release', async () => {
+    const project = makeProject({ alpha: { command: 'npx' } })
+    // Tools other plugins registered at the host scope: what `hiddenTools`
+    // selects from, and what a session has no business paying for.
+    const globalTools = ['android_boot', 'android_devices', 'ego_click'].map(foreignTool)
+    const { runtime, scopes } = harness([], { hiddenTools: ['android_*'] }, [], {}, globalTools)
+    const { agent } = fakeAgent('session-1', project.session)
+    bindScopeParent(agent, { agentPreset: 'standard' })
+
+    runtime.attach(new FakeScope([agent]))
+    await runtime.syncNow()
+
+    // The family is masked in the session's own scope, in registry order; an
+    // unmatched host tool is none of this setting's business.
+    const ctx = scopes.doubleOf(agent)
+    expect(ctx?.restrictions).toEqual([{ deny: ['android_boot', 'android_devices'] }])
+    // The panel reads the same mask, apart from the project's mounted surface:
+    // a row that folded it into `deferred` would claim tools the project never
+    // declared.
+    const row = runtime.snapshot().projects[0]?.sessions[0]?.tools
+    expect(row?.hidden).toEqual(['android_boot', 'android_devices'])
+    expect(row?.hiddenPatterns).toEqual(['android_*'])
+
+    // A release lifts the mask instead of leaving it on a dead scope: the
+    // disposer belongs to the wiring that installed it.
+    await runtime.disposeAll()
+    expect(ctx?.restrictions).toEqual([])
+  })
+
+  it('lifts one name from the foreign mask when a search activates it', async () => {
+    const project = makeProject({ alpha: { command: 'npx' } })
+    const globalTools = ['android_boot', 'android_devices', 'ego_click'].map(foreignTool)
+    const { runtime, scopes } = harness([], { hiddenTools: ['android_*'] }, [], {}, globalTools)
+    const { agent } = fakeAgent('session-1', project.session)
+    bindScopeParent(agent, { agentPreset: 'standard' })
+
+    runtime.attach(new FakeScope([agent]))
+    await runtime.syncNow()
+
+    const ctx = scopes.doubleOf(agent)
+    // The hidden family is part of the discovery catalogue, or no model could
+    // ever ask for it back.
+    expect(await ctx?.callTool(SEARCH_TOOL_NAME, { query: 'boot' }))
+      .toBeDefined()
+    await sleep(1)
+    // Activated: the new mask denies the rest of the family only, and the
+    // activation is what the new request reads.
+    expect(ctx?.restrictions.at(-1)?.deny).toEqual(['android_devices'])
+  })
+
+  it('masks no foreign family when the presentation is direct or activation is off', async () => {
+    const project = makeProject({ alpha: { command: 'npx' } })
+    const globalTools = ['android_boot', 'android_devices'].map(foreignTool)
+
+    // `direct` promises that nothing is deferred; a mask is the harsher form of
+    // the same decision.
+    const direct = harness([], { hiddenTools: ['android_*'] }, [], {}, globalTools)
+    direct.store.setMode(project.root, 'direct')
+    const first = fakeAgent('session-1', project.session)
+    bindScopeParent(first.agent, { agentPreset: 'standard' })
+    direct.runtime.attach(new FakeScope([first.agent]))
+    await direct.runtime.syncNow()
+    expect(direct.scopes.doubleOf(first.agent)?.restrictions).toEqual([])
+    await direct.runtime.disposeAll()
+
+    // With activation off there is no way back in, so hiding would be deletion.
+    const off = harness([], { hiddenTools: ['android_*'], activationEnabled: false }, [], {}, globalTools)
+    const second = fakeAgent('session-1', project.session)
+    bindScopeParent(second.agent, { agentPreset: 'standard' })
+    off.runtime.attach(new FakeScope([second.agent]))
+    await off.runtime.syncNow()
+    expect(off.scopes.doubleOf(second.agent)?.restrictions).toEqual([])
+    await off.runtime.disposeAll()
+  })
+
+  it('lifts the foreign mask on a route that cannot declare a tool later', async () => {
+    const project = makeProject({ alpha: { command: 'npx' } })
+    const globalTools = ['android_boot'].map(foreignTool)
+    // A hand-declared provider resolves without `toolUpdate`: the declaration
+    // list it started with is the list it keeps, so a masked name could never
+    // come back.
+    const { runtime, scopes } = harness([], { hiddenTools: ['android_*'] }, [], {}, globalTools)
+    const { agent } = fakeAgent('session-1', project.session)
+    bindScopeParent(agent, { agentPreset: 'standard' })
+    const scope = new FakeScope([agent])
+    runtime.attach(scope)
+    await runtime.syncNow()
+    const ctx = scopes.doubleOf(agent)
+    expect(ctx?.restrictions).toEqual([{ deny: ['android_boot'] }])
+
+    await scope.step(agent, { provider: 'litellm', model: 'deepseek/deepseek-v4-flash' })
+    await sleep(1)
+    expect(ctx?.restrictions).toEqual([])
   })
 
   it('keeps a bridged session level with the project across repeated syncs, set and order intact', async () => {

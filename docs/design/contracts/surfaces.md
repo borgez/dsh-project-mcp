@@ -156,6 +156,14 @@ The budget (`budgetLine`, `view.ts:1727`) — three branches by the host's field
 | `deferring: false`, `budgetChars === 0` | `the disclosure gate is off: every mounted tool goes into the request` |
 | `deferring: false`, `budgetChars > 0` | nothing: the surface fits, and there is no row at all — `budgetLine` returns `null` (F-37). "Nothing is hidden" is already said by the absence of the `hidden` chip, and a sentence repeating it in words was the very empty row the block stopped drawing |
 
+Under whichever budget branch drew a line, `hiddenForeignLine` adds the one sentence about
+tools **other plugins** registered that this deployment masks (`hiddenTools`, F-72): `{count}
+tool(s) from other plugins hidden ({patterns}) — search to activate one`, muted, with the masked
+names in its `title`. It is drawn only while `SessionTools.hidden` is non-empty and it is
+deliberately not folded into `budgetLine`: that line measures this project's mounted surface, and
+the mask selects from catalogs the project never declared. A host that does not publish `hidden`
+draws nothing, so an older profile renders exactly what it did before.
+
 At `budgetSplit().exhausted` (= `deferring`) a `STYLE.warnNote` goes above the groups:
 `the budget is spent: further disclosures are rejected with a reason — free room in the budget or pin the tool in the project settings`.
 

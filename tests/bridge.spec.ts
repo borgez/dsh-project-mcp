@@ -65,6 +65,15 @@ interface FacadeLayer {
 class ToolFacade extends Service {
   private readonly store: ScopedLayers<FacadeLayer>
   private readonly registered: RegisteredTool[] = []
+  /**
+   * Registration-time conditions, by definition identity.
+   *
+   * The harness evaluates a conditional registration's `when` once per model
+   * step and leaves a false tool out of the executor's description and out of
+   * dispatch. The facade mirrors that in `schemas()` and `execute()`, which is
+   * how a test reads "the model does not see it" rather than "a flag is set".
+   */
+  private readonly conditions = new WeakMap<ForwardableDefinition, () => boolean>()
 
   constructor(ctx: Context) {
     super(ctx, 'tools')
@@ -80,10 +89,13 @@ class ToolFacade extends Service {
   /**
    * Register a definition in the calling scope's layer.
    * @param definition - schema plus execution to retain.
+   * @param options - registration options; a `when` condition excludes the
+   * definition from the resolved set while it answers false.
    * @returns the exact disposer that removes it.
    */
-  register(definition: unknown): () => void {
+  register(definition: unknown, options?: { when?: () => boolean }): () => void {
     const tool = definition as ForwardableDefinition
+    if (options?.when !== undefined) this.conditions.set(tool, options.when)
     const dispose = this.store.effect(this.ctx, layer => layer.tools.insert(tool.name, tool), {
       label: 'tools.register()',
     })
@@ -135,11 +147,15 @@ class ToolFacade extends Service {
    * @returns one model-facing schema per visible tool.
    */
   schemas(scope?: ScopeKey): { name: string; description: string; parameters: Record<string, unknown> }[] {
-    return [...this.store.merge(scope, layer => layer.tools).values()].map(definition => ({
-      name: definition.name,
-      description: definition.description,
-      parameters: definition.parameters,
-    }))
+    // A condition is evaluated here, as the executor's description evaluates it
+    // per step: a false registration is registered but not declared.
+    return [...this.store.merge(scope, layer => layer.tools).values()]
+      .filter(definition => this.conditions.get(definition)?.() !== false)
+      .map(definition => ({
+        name: definition.name,
+        description: definition.description,
+        parameters: definition.parameters,
+      }))
   }
 
   /**
@@ -151,6 +167,9 @@ class ToolFacade extends Service {
   async execute(input: { name: string; arguments: unknown; scope?: ScopeKey }): Promise<unknown> {
     const definition = this.get(input.name, input.scope)
     if (definition === undefined) throw new Error(`unknown tool "${input.name}"`)
+    // A step admits only what its resolved set names; a conditional tool whose
+    // condition answers false never reaches dispatch.
+    if (this.conditions.get(definition)?.() === false) throw new Error(`unknown tool "${input.name}"`)
     return await definition.execute(input.arguments, {} as never)
   }
 }
@@ -470,10 +489,9 @@ describe('F-19 spike: forwarding into a session layer', () => {
     expect(servers.running).toBe(1)
   })
 
-  it('presents a deferred forwarder, which the model does not see and can still call', async () => {
+  it('keeps a deferred forwarder out of the model-facing schemas entirely', async () => {
     const { root, tools, registry, projectKey, servers, mountedServers } = await scenario()
     const first = await session(root, { roster: 'web' })
-    const instance = servers.instances[0] as Instance
     const names = projectToolNames(projectKey, scope => tools.schemas(scope), mountedServers)
 
     const release = forwardProjectTools({
@@ -484,15 +502,14 @@ describe('F-19 spike: forwarding into a session layer', () => {
       deferred: name => name === 'mcp__alpha__run',
     })
 
-    // The flag is the whole presentation: the harness projects it onto the
-    // model-facing schema and an adapter that understands it leaves the
-    // definition out of the wire request, while the registry still admits the
-    // tool for dispatch — so the exact-name call keeps working.
-    expect(tools.get('mcp__alpha__run', first.key)?.deferLoading).toBe(true)
-    expect(await tools.execute({ name: 'mcp__alpha__run', arguments: { q: 'one' }, scope: first.key })).toEqual({
-      instance: instance.id,
-      call: 'mcp__alpha__run',
-    })
+    // Registered, so the layer keeps the name and a later activation can flip
+    // its condition; not declared, so no provider ever pays for its schema.
+    expect(tools.namesIn(first.key)).toContain('mcp__alpha__run')
+    expect(tools.schemas(first.key).map(schema => schema.name)).toEqual([])
+    // And not admitted either: the request that does not name a tool cannot
+    // dispatch it.
+    await expect(tools.execute({ name: 'mcp__alpha__run', arguments: { q: 'one' }, scope: first.key }))
+      .rejects.toThrow('unknown tool "mcp__alpha__run"')
     release()
   })
 
@@ -519,15 +536,17 @@ describe('F-19 spike: forwarding into a session layer', () => {
 
     batch.sync()
     expect(passes).toBe(1)
-    expect(tools.get('mcp__alpha__run', first.key)?.deferLoading).toBeUndefined()
+    expect(tools.schemas(first.key).map(schema => schema.name)).toEqual(['mcp__alpha__run'])
+    expect(await tools.execute({ name: 'mcp__alpha__run', arguments: {}, scope: first.key }))
+      .toEqual({ instance: instance.id, call: 'mcp__alpha__run' })
 
     // The name set stands still; only its presentation moves. A batch that
     // short-circuited on names alone would keep presenting the old answer for
-    // every later request, because the flag was baked in at registration.
+    // every later request, because the condition was baked in at registration.
     hidden.add('mcp__alpha__run')
     batch.sync()
     expect(passes).toBe(2)
-    expect(tools.get('mcp__alpha__run', first.key)?.deferLoading).toBe(true)
+    expect(tools.schemas(first.key)).toEqual([])
 
     // An unchanged pass is free again, in either direction.
     batch.sync()
@@ -535,7 +554,7 @@ describe('F-19 spike: forwarding into a session layer', () => {
     hidden.clear()
     batch.sync()
     expect(passes).toBe(3)
-    expect(tools.get('mcp__alpha__run', first.key)?.deferLoading).toBeUndefined()
+    expect(tools.schemas(first.key).map(schema => schema.name)).toEqual(['mcp__alpha__run'])
     batch.drop()
   })
 

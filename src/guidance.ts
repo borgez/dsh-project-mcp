@@ -96,6 +96,17 @@ export interface GuidanceInput {
   /** Whether the on-demand search surface is on; defaults to the activation default. */
   readonly activationEnabled?: boolean
   /**
+   * How many tools other plugins registered are masked by `hiddenTools` right
+   * now. They are not part of this project's servers, but the model can only
+   * ask for one back if it knows they exist.
+   */
+  readonly hiddenCount?: number
+  /**
+   * The configured `hiddenTools` patterns, as written: one short parenthetical
+   * is the most a prompt section should spend on them.
+   */
+  readonly hiddenPatterns?: readonly string[]
+  /**
    * Whether a deferred tool can still be called by its exact full name.
    *
    * It can on a route that accepts tool declarations after the first request:
@@ -146,6 +157,12 @@ export function buildGuidance(input: GuidanceInput): string {
   if (deferred.size > 0) {
     tail.push('', onDemandParagraph(offered.size, deferred.size))
     tail.push('', hiddenNamesLine(deferred, input.directCalls ?? true))
+  }
+  // The foreign families are not this project's servers, but they cost the same
+  // request: name them once, with the one call that brings a member back.
+  const hiddenCount = input.hiddenCount ?? 0
+  if (activationEnabled && hiddenCount > 0) {
+    tail.push('', hiddenForeignParagraph(hiddenCount, input.hiddenPatterns ?? []))
   }
   const bullets: string[] = []
   let hidden = 0
@@ -394,6 +411,27 @@ function hiddenNamesLine(deferred: ReadonlySet<string>, directCalls: boolean): s
     `name \`mcp__<server>__<tool>\`; search a name with \`${SEARCH_TOOL_NAME}\` first to see ` +
     'its description and parameters.'
   )
+}
+
+/**
+ * The one-line mention of tools other plugins registered that this deployment
+ * masks until a search activates them.
+ *
+ * The count is the number masked right now, not the size of the configured
+ * family, so the sentence stays true after a search lifted half of it. The
+ * patterns are quoted because they are the user's own configuration, and a
+ * shortened list ends with a count rather than trailing off.
+ * @param count - tools masked in this session right now.
+ * @param patterns - the configured name patterns, in configured order.
+ * @returns one sentence naming the search and the patterns.
+ */
+function hiddenForeignParagraph(count: number, patterns: readonly string[]): string {
+  const subject = `${count} tool(s) registered by other plugins are hidden from this request; call \`${SEARCH_TOOL_NAME}\` to activate one`
+  const shown = patterns.filter((pattern) => pattern !== '').slice(0, 6)
+  if (shown.length === 0) return `${subject}.`
+  const quoted = shown.map((pattern) => `\`${pattern}\``).join(', ')
+  const rest = patterns.length - shown.length
+  return `${subject} (patterns: ${quoted}${rest > 0 ? ` +${rest} more` : ''}).`
 }
 
 /** The paragraph that turns "a tool is missing" into "ask for it". */

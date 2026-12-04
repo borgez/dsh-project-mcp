@@ -281,6 +281,20 @@ export interface Config {
    */
   activationToolBudgetChars?: number
   /**
+   * Name patterns of tools other plugins register — a whole family (`android_*`,
+   * `ego_*`) or one name — that a session keeps out of its request until it
+   * activates them through `mcp_search_tools` or the context-driven tier.
+   *
+   * Read against the registry's global view, because these tools are inherited,
+   * not registered here; each matched name is masked in the session's own scope
+   * (`ctx.tools.restrict`) and lifted from the next step on when it is
+   * activated. `*` is the only wildcard and matches any run of characters.
+   * Empty — the default — masks nothing. A route that cannot take tool
+   * declarations after its first request masks nothing either, for the same
+   * reason the MCP presentation falls back there.
+   */
+  hiddenTools?: string[]
+  /**
    * Permit the panel to write the documents of the `globalFiles` list. `false`
    * keeps them read-only; a write also needs an explicit per-write consent, so
    * both gates must be open. Default `false`.
@@ -312,6 +326,7 @@ const DEFAULTS = {
   activationAutoLimit: DEFAULT_AUTO_ACTIVATION_LIMIT,
   activationAutoStickySteps: DEFAULT_AUTO_ACTIVATION_STICKY_STEPS,
   activationToolBudgetChars: DEFAULT_TOOL_BUDGET_CHARS,
+  hiddenTools: [] as string[],
   allowGlobalWrite: false,
 } as const
 
@@ -439,6 +454,7 @@ export const Config: z<Config> = z.object({
   activationToolBudgetChars: volatileField(
     z.number().step(1).min(0).default(DEFAULTS.activationToolBudgetChars),
   ),
+  hiddenTools: z.array(nonEmptyString).default([...DEFAULTS.hiddenTools]),
   allowGlobalWrite: volatileField(z.boolean().default(DEFAULTS.allowGlobalWrite)),
 })
 
@@ -695,6 +711,7 @@ export function resolveConfig(config: Config): RuntimeConfig {
       liveValue(config.activationAutoStickySteps) ?? DEFAULTS.activationAutoStickySteps,
     activationToolBudgetChars:
       liveValue(config.activationToolBudgetChars) ?? DEFAULTS.activationToolBudgetChars,
+    hiddenTools: [...(config.hiddenTools ?? DEFAULTS.hiddenTools)],
     allowGlobalWrite: liveValue(config.allowGlobalWrite) ?? DEFAULTS.allowGlobalWrite,
   }
 }

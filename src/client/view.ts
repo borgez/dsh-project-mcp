@@ -102,6 +102,10 @@ export const en = {
   toolsBudgetExhausted: 'the budget is spent: further disclosures are rejected with a reason',
   toolsBudgetFree: 'free room in the budget or pin the tool in the project settings',
   toolsBudgetGateOff: 'the disclosure gate is off: every mounted tool goes into the request',
+  // Tools other plugins registered, masked by this deployment's `hiddenTools`.
+  // They are not this project's servers, so the line says who hid them and how
+  // a model gets one back.
+  toolsHiddenForeign: '{count} tool(s) from other plugins hidden ({patterns}) — search to activate one',
   toolsBudgetBreakdown: '{used} of {total} ({percent}%)',
   toolsModeOff: 'this project’s MCP tools are switched off',
   toolsModeOffCounters: '{mounted} mounted · none offered',
@@ -2517,6 +2521,38 @@ export function toolTime(at: number): string {
  * @returns the budget row, `null` when there is nothing to say, without the
  * exhausted note above it.
  */
+export function hiddenForeignLine(tools: SessionTools, t: Translate): ReactNode {
+  const hidden = tools.hidden ?? []
+  if (hidden.length === 0) return null
+  const patterns = tools.hiddenPatterns ?? []
+  return h(
+    'div',
+    {
+      style: STYLE.muted,
+      // The full list on hover: the line stays one row while the reader can
+      // still see exactly which names are masked.
+      title: hidden.join(', '),
+    },
+    t('toolsHiddenForeign', {
+      count: hidden.length,
+      patterns: patterns.length === 0 ? 'hiddenTools' : patterns.join(', '),
+    }),
+  )
+}
+
+/**
+ * The line naming tools other plugins registered that this deployment masks.
+ *
+ * A separate line rather than a change to {@link budgetLine}: the budget line
+ * measures this project's mounted surface, and the mask selects from catalogs
+ * this project never declared. Folding the two would make one number claim two
+ * different sets. The line carries its own tooltip with the masked names,
+ * because the row is one line and "which ones" is the question a reader asks
+ * next.
+ * @param tools - one session's tool offer.
+ * @param t - translate seat.
+ * @returns the muted line, or `null` when nothing foreign is masked.
+ */
 export function budgetLine(tools: SessionTools, t: Translate): ReactNode {
   if (tools.deferring) {
     const split = budgetSplit(tools)
@@ -3485,6 +3521,7 @@ export function ToolsView(props: {
     policy.mode === 'direct'
       ? h('div', { style: STYLE.muted }, t('toolsModeDirect'))
       : budgetLine(tools, t),
+    hiddenForeignLine(tools, t),
     split.exhausted
       ? h('div', { style: STYLE.warnNote }, `${t('toolsBudgetExhausted')} — ${t('toolsBudgetFree')}`)
       : null,

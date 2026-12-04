@@ -24,6 +24,7 @@ import {
   budgetLine,
   budgetSplit,
   counterParts,
+  hiddenForeignLine,
   filterHiddenServers,
   filterToolRows,
   hiddenByServer,
@@ -290,6 +291,31 @@ describe('budget split', () => {
     // with is deferring, and a fitting surface with a real budget is not.
     expect(budgetSplit(demoTools({ deferring: true })).exhausted).toBe(true)
     expect(budgetSplit(demoTools({ deferring: false })).exhausted).toBe(false)
+  })
+})
+
+describe('hidden foreign line', () => {
+  it('names the masked family, its size and the way back in', () => {
+    const line = texts(hiddenForeignLine(demoTools({
+      hidden: ['android_boot', 'android_devices'],
+      hiddenPatterns: ['android_*'],
+    }), t)).join(' ')
+
+    expect(line).toContain('2 tool(s) from other plugins hidden')
+    expect(line).toContain('android_*')
+    expect(line).toContain('search to activate one')
+  })
+
+  it('draws nothing when this deployment masks no foreign tool', () => {
+    expect(hiddenForeignLine(demoTools(), t)).toBe(null)
+    expect(texts(hiddenForeignLine(demoTools({ hidden: [] }), t))).toEqual([])
+  })
+
+  it('falls back to the setting name when the host published no patterns', () => {
+    const line = texts(hiddenForeignLine(demoTools({ hidden: ['android_boot'] }), t)).join(' ')
+
+    expect(line).toContain('1 tool(s)')
+    expect(line).toContain('hiddenTools')
   })
 })
 

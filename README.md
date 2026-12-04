@@ -178,6 +178,7 @@ Plugin config is the `cordis.patch.yml` row (defaults shown):
     activationAutoLimit: 12   # names the task-context tier may offer at once; 0 disables that tier
     activationAutoStickySteps: 100  # extra user messages a context offer stays offered
     activationToolBudgetChars: 40000  # serialized MCP surface above which tools are deferred; 0 defers always
+    hiddenTools: []        # name patterns of OTHER plugins' tools to mask until a search activates one, e.g. ['android_*', 'ego_*']
     projectMarkers: ['.git', '.dsh', '.kimi-code', 'package.json']
     fileMarkers: ['.sln', '.slnx', '.csproj']
 ```
@@ -383,8 +384,10 @@ deployment wants, without touching the registry (this is the `disclosure` mode o
   **pinned**: it appears in every `disclosure` assembly, whatever the budget
   says, so the model can always discover tools as the project grows. A call
   searches the MCP tools of *this project* — never a profile-level tool or
-  another project's server — activates up to `limit` (default 8) matches, and
-  returns their names and descriptions. The query matches case-insensitively
+  another project's server, except a host tool a `hiddenTools` pattern masks for
+  this session (`Hiding other plugins' tools` below), which joins the same
+  catalogue — activates up to `limit` (default 8) matches, and returns their
+  names and descriptions. The query matches case-insensitively
   and **word by word**: the whole query as one substring of a name or
   description ranks highest, and every word of it then scores its own hit (a
   word in a name outweighs the same word in a description; words shorter than
@@ -487,6 +490,49 @@ spite of it can name `mcp_search_tools` in that plugin's own allowlist (in
 `dsh-progressive-tools` that is `eagerTools`), which makes the tool survive in
 either nesting; the MCP schemas themselves cannot be pinned that way, because
 they are project data, not configuration.
+
+### Hiding other plugins' tools (`hiddenTools`)
+
+A profile can mount plugins whose tools a project never calls — `android_*` from
+`@zseven-w/dsh-android` (20 schemas, ≈8 k characters), `ego_*` from
+`dsh-ego-browser` (37, ≈10 k) — and until now every one of those schemas rode in
+every request on every route. `hiddenTools` extends the same on-demand treatment
+to them:
+
+```yaml
+- id: project-mcp
+  config:
+    hiddenTools: ['android_*', 'ego_*']
+```
+
+- **What it selects.** Patterns are matched against the registry's *global*
+  view — tools other plugins registered at the host scope — with `*` as the only
+  wildcard (`*` matches any run of characters, including none; no `?`, no
+  classes, no escaping). Tools this plugin mounts are never selected: they are
+  its own presentation's business.
+- **What happens to a match.** The session's own scope installs a
+  `ctx.tools.restrict({ deny })` mask over the matched names, rebuilt whenever
+  the mask moves (a search activation, a pin, the context tier, a `tools/change`
+  from a plugin that mounts later). The new mask is installed **before** the old
+  one is released, so the overlap only narrows what is visible; a name that is
+  already offered never enters the mask.
+- **How it comes back.** `mcp_search_tools` ranks the masked family together with
+  the project's MCP tools, and the context tier offers a match from the task text
+  (`android` for an emulator task, `ego` for a browser one), so the model gets
+  the name from the next step on. The guidance section names the family and its
+  size. A pattern that matches the discovery tool itself is ignored, by identity.
+- **When it does nothing.** No patterns (the default), `activationEnabled: false`
+  (no way back in), a session on a route that cannot declare a tool after its
+  first request (`LlmResolvedModelInfo.toolUpdate` absent — the mask would be
+  permanent), and `direct` mode, which promises that nothing is deferred.
+- **What it costs.** Nothing while masked. The panel's tools block adds one
+  muted line naming the count and the patterns; `SessionTools.hidden` carries
+  the names, apart from the project's own `deferred` count.
+
+Measured on this repository's own desktop profile (2026-12-04): the live request
+carried 149 schemas ≈ 38.3 k tokens, of which `android_*` was ≈ 8.8 k, `ego_*`
+≈ 10.6 k, and the project's own MCP surface ≈ 8.2 k. Masking the two families
+leaves ≈ 10.7 k of core schemas — the floor the preset sets.
 
 ## Project guidance in the system prompt
 

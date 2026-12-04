@@ -113,20 +113,6 @@ export interface ForwardableDefinition extends BridgeToolSchema {
   /** Cooperative timeout budget, preserved for the timeout policy wrapper. */
   readonly timeoutMs?: number
   /**
-   * Deferred-loading request, owned by the presentation rather than by the
-   * project.
-   *
-   * The harness projects this flag onto the model-facing schema
-   * (`projectToolSchema`), and an adapter that understands it (the shipped
-   * `dsh-llm-pi-ai` route omits such a schema from the wire request) then leaves
-   * the definition out of the model's tool list while the registry keeps the
-   * tool admitted for dispatch — a tool the model does not see but can still
-   * call by its exact full name. It is set on the forwarder, never copied from
-   * the project, because which of a session's tools are offered is this plugin's
-   * presentation decision.
-   */
-  readonly deferLoading?: true
-  /**
    * Pure sibling-overlap classifier. Preserved: a forwarder that dropped it
    * would make every forwarded call exclusive while the project tool is
    * parallel-safe.
@@ -217,10 +203,11 @@ export interface ForwardProjectToolsOptions {
   readonly names: readonly string[]
   /**
    * Names this pass forwards as deferred, so their schemas stay out of the
-   * model's tool list while the registry keeps them callable. Absent defers
-   * none, which is what a session with nothing hidden gets.
+   * model's tool list. Absent defers none, which is what a session with nothing
+   * hidden gets.
    * @param name - one forwarded name.
-   * @returns whether the forwarder of that name carries `deferLoading`.
+   * @returns whether the forwarder of that name is registered under a `when`
+   * condition that answers false until the name is activated.
    */
   readonly deferred?: (name: string) => boolean
   /** Registry lookup used to resolve the live project definition per call. */
@@ -249,14 +236,11 @@ export const FORWARDED_TO = Symbol('dsh-project-mcp.forwarded-to')
  * dispatch would apply pre-execute listeners and guards twice.
  * @param project - the definition to forward, read for its surface.
  * @param lookup - resolves the current project definition of this name.
- * @param deferred - whether this forwarder asks for deferred loading, so the
- * model's tool list leaves it out while the registry keeps it callable.
  * @returns the definition to register in a session's layer.
  */
 function forwarder(
   project: ForwardableDefinition,
   lookup: () => ForwardableDefinition | undefined,
-  deferred: boolean,
 ): ForwardableDefinition {
   // The marker rides outside the definition's own surface: it is addressed to a
   // test double standing in for the registry, never to the harness.
@@ -268,11 +252,6 @@ function forwarder(
       // is what silently lost `dsh-mcp-client`'s finalizer: the registry takes
       // it from the definition the session resolves, which is this one.
       ...project,
-      // After the spread, because the presentation decides this flag and the
-      // project has no say in it. A forwarder that is not deferred carries no
-      // flag at all rather than `deferLoading: false`, which is not part of the
-      // harness's schema vocabulary.
-      ...deferred ? { deferLoading: true as const } : {},
       async execute(args: unknown, exec: never): Promise<unknown> {
         const live = lookup()
         if (live === undefined) {
@@ -301,18 +280,24 @@ export function forwardProjectTools(options: ForwardProjectToolsOptions): () => 
   // plugin that injects `tools`), and a dot-read there throws
   // `cannot get property "tools" without inject`.
   const tools = options.ctx.get('tools') as {
-    register(definition: ForwardableDefinition): () => void
+    register(definition: ForwardableDefinition, options?: { when?: () => boolean }): () => void
   }
   const disposes: (() => void)[] = []
   for (const name of options.names) {
     const project = options.registry.get(name, options.project)
     if (project === undefined) continue
     try {
-      disposes.push(tools.register(forwarder(
-        project,
-        () => options.registry.get(name, options.project),
-        options.deferred?.(name) === true,
-      )))
+      // A deferred name is registered under a condition that answers false:
+      // the harness evaluates it per model step, so the schema is absent from
+      // the executor's description and from dispatch until the name is
+      // activated — on every route, not only those that understand a deferral
+      // marker. The batch re-registers when the deferred subset moves, so
+      // activation registers the same forwarder with no condition at all.
+      const hidden = options.deferred?.(name) === true
+      disposes.push(tools.register(
+        forwarder(project, () => options.registry.get(name, options.project)),
+        hidden ? { when: () => false } : undefined,
+      ))
     } catch {
       // A duplicate in this session's own layer is the session's own tool: it
       // keeps the name, and the bridge steps aside rather than failing a mount.

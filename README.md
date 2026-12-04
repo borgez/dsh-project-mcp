@@ -534,7 +534,8 @@ to them:
   phone-automation project can show `android_*` for good without touching the
   profile and every other project keeps it hidden. `SessionTools.foreign`
   carries the families; they stay apart from the project's own `deferred`
-  count.
+  count. The settings page's `Tools` form draws the same decision as a
+  `From other plugins` row, so a project can be tuned without opening the tab.
 - **What it costs.** Nothing while masked; a shown family costs exactly what it
   did before this feature existed.
 

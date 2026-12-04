@@ -483,6 +483,96 @@ describe('the project table', () => {
   })
 })
 
+describe('the family row of the policy form (F-72)', () => {
+  const project: ProjectSnapshot = {
+    ...PROJECT1,
+    sessions: [
+      {
+        ...(PROJECT1.sessions[0] as SessionSnapshot),
+        tools: demoTools({
+          foreign: [
+            { pattern: 'aa_*', count: 2, shown: false },
+            { pattern: 'bb_*', count: 3, shown: true },
+          ],
+        }),
+      },
+    ],
+  }
+  const form = (overrides: Record<string, unknown> = {}): unknown =>
+    resolve(
+      ProjectForm({
+        project,
+        policy: project.policy as ToolPolicy,
+        onMode: () => undefined,
+        pending: false,
+        onSync: () => undefined,
+        t,
+        ...overrides,
+      }),
+    )
+  const familyButtons = (tree: unknown): { props: Record<string, unknown> }[] =>
+    elements(tree).filter(
+      (element) =>
+        element.type === 'button' &&
+        element.props['aria-pressed'] !== undefined &&
+        /^(aa|bb)_\*/.test(texts(element).join(' ')),
+    )
+
+  it('draws one pressed button per family, with the live count', () => {
+    const buttons = familyButtons(form({ onForeign: () => undefined }))
+
+    expect(buttons.map((button) => texts(button).join(' '))).toEqual(['aa_* 2', 'bb_* 3'])
+    expect(buttons.map((button) => button.props['aria-pressed'])).toEqual([false, true])
+  })
+
+  it('asks for the opposite direction, and only while a writer is present', () => {
+    const asked: { projectRoot: string; pattern: string; shown: boolean }[] = []
+    const buttons = familyButtons(
+      form({
+        onForeign: (projectRoot: string, pattern: string, shown: boolean) =>
+          asked.push({ projectRoot, pattern, shown }),
+      }),
+    )
+    ;(buttons[0]?.props.onClick as () => void)()
+    ;(buttons[1]?.props.onClick as () => void)()
+    expect(asked.map((entry) => [entry.projectRoot, entry.pattern, entry.shown])).toEqual([
+      [project.projectRoot, 'aa_*', true],
+      [project.projectRoot, 'bb_*', false],
+    ])
+
+    // Read-only page: the buttons render disabled and a direct press is inert.
+    const readOnly = familyButtons(form())
+    expect(readOnly.map((button) => button.props.disabled)).toEqual([true, true])
+    ;(readOnly[0]?.props.onClick as () => void)()
+    expect(asked).toHaveLength(2)
+  })
+
+  it('disables a family with a write in flight, and shows the host refusal under the row', () => {
+    const buttons = familyButtons(
+      form({ onForeign: () => undefined, foreignPending: new Set(['aa_*']) }),
+    )
+    expect(buttons.map((button) => button.props.disabled)).toEqual([true, false])
+
+    const tree = form({ project, foreignError: 'boom', onForeign: () => undefined })
+    expect(texts(tree).join(' ')).toContain('boom')
+    expect(texts(tree).join(' ')).toContain(t('foreignRefused'))
+  })
+
+  it('says so when this deployment hides no families at all', () => {
+    const none = resolve(
+      ProjectForm({
+        project: PROJECT1,
+        policy: PROJECT1.policy as ToolPolicy,
+        onMode: () => undefined,
+        pending: false,
+        onSync: () => undefined,
+        t,
+      }),
+    )
+    expect(texts(none).join(' ')).toContain(t('foreignEmpty'))
+  })
+})
+
 /**
  * The server rows of the policy form (F-44).
  *
@@ -1106,6 +1196,7 @@ describe('the shape of the page', () => {
 
     expect(rows.map(({ text }) => texts(text)[0])).toEqual([
       t('mode'),
+      t('foreign'),
       t('server'),
       t('server'),
       t('server'),
@@ -1113,6 +1204,7 @@ describe('the shape of the page', () => {
     ])
     expect(rows.map(({ text }) => texts(text)[1])).toEqual([
       t('modeHint'),
+      t('foreignEmpty'),
       t('serverPartlyOffered', { offered: 0, total: 1 }),
       t('serverPartlyOffered', { offered: 0, total: 1 }),
       t('serverPartlyOffered', { offered: 3, total: 4 }),
@@ -1130,7 +1222,7 @@ describe('the shape of the page', () => {
   it('never lets the control column be the one that wraps', () => {
     const rows = settingRows(page())
 
-    expect(rows).toHaveLength(5)
+    expect(rows).toHaveLength(6)
     for (const { text, control } of rows) {
       // The text column takes the leftover width and may shrink below its own
       // content; the control measures to its content and never wraps.

@@ -391,7 +391,12 @@ for a global document a consent checkbox, the `Write document` and `Cancel` butt
   three-mode segment (`disclosure` / `all direct` / `off`);
 * vertical rows (`STYLE.settingRow`): `Mode` (the description
   `The disclosure mode this project follows, and the tools it pins.`, the control — the same
-  segment), one row per server (`{offered} of {total} tools offered directly` /
+  segment), a `From other plugins` row (F-72: one `STYLE.button` per configured family in a
+  `STYLE.tagList`, `{pattern} {count}`, `aria-pressed` while the project keeps it shown, a press
+  asking for the opposite — `POST /foreign` — and the buttons disabled without a writer or while
+  one write is in flight; a deployment that hides no family gets the row with `foreignEmpty` and
+  no control; a refusal renders under the row as `foreignRefused` + the host's coded message),
+  one row per server (`{offered} of {total} tools offered directly` /
   `all {count} tools offered directly`; right of the name — a `STYLE.switchOn` toggle with
   `STYLE.settingRowControl` and the `aria-label` `{server} — pin this server’s tools` /
   `unpin …`, the `serverPinHint` / `serverUnpinHint` tooltips: one press pins **all** the names

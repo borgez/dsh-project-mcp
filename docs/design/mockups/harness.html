@@ -1054,6 +1054,17 @@ body {
                 </div>
                 <div class="budget" title="4 of 5 (80%)"><span class="budget-used" style="width:80%"></span></div>
                 <div class="count">12800 / 20000 chars · ≈ 3200 tokens</div>
+                <div class="row" data-foreign-families>
+                  <span class="muted">from other plugins</span>
+                  <span class="tag-list">
+                    <button class="tier" type="button" aria-pressed="false"
+                            title="show this family in every request (activates its tools)"
+                            data-foreign="alpha_*">alpha_* 20</button>
+                    <button class="tier" type="button" aria-pressed="true"
+                            title="hide this family again until a search activates one"
+                            data-foreign="beta_*">beta_* 7</button>
+                  </span>
+                </div>
                 <div class="warn">over budget — further disclosures are rejected until something is unpinned</div>
                 <div class="filter-row">
                   <input class="filter-field" type="search" placeholder="filter by name…"

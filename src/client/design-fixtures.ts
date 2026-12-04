@@ -342,6 +342,12 @@ export function designTools(variant: DesignVariant): SessionTools | undefined {
         visibleChars: 4_200,
         deferredChars: 8_600,
         deferring: true,
+        // The families another plugin's tools are grouped into, one of them
+        // kept shown by this project (F-72). The stand draws the same row.
+        foreign: [
+          { pattern: 'alpha_*', count: 20, shown: false },
+          { pattern: 'beta_*', count: 7, shown: true },
+        ],
       }
     case 'quiet':
       return {

@@ -25,6 +25,7 @@ import { createElement as h } from 'react'
 import type { ReactNode } from 'react'
 import type {
   ConflictChoice,
+  ForeignFamily,
   ProjectSnapshot,
   ServerConflict,
   SessionTools,
@@ -302,6 +303,16 @@ export interface ToolsPageProps {
   pinErrorCode?: string | undefined
   /** Flat params of `pinErrorCode`. */
   pinErrorParams?: Record<string, string> | undefined
+  /** Show or hide one `hiddenTools` family; the host stores it at once. */
+  onForeign?: ((projectRoot: string, pattern: string, shown: boolean) => void) | undefined
+  /** Patterns with a family toggle in flight. */
+  foreignPending?: ReadonlySet<string> | undefined
+  /** Last refusal from a family toggle, when the host did not take it. */
+  foreignError?: string | undefined
+  /** Wire companions of `foreignError`, when the host coded the refusal (F-48). */
+  foreignErrorCode?: string | undefined
+  /** Flat params of `foreignErrorCode`. */
+  foreignErrorParams?: Record<string, string> | undefined
   /**
    * Choose which declaration of one contested name the project shows. The host
    * stores the answer and answers with the snapshot that already reflects it,
@@ -360,6 +371,11 @@ export function ToolsPage(props: ToolsPageProps): ReactNode {
       pinError: props.pinError,
       pinErrorCode: props.pinErrorCode,
       pinErrorParams: props.pinErrorParams,
+      onForeign: props.onForeign,
+      foreignPending: props.foreignPending,
+      foreignError: props.foreignError,
+      foreignErrorCode: props.foreignErrorCode,
+      foreignErrorParams: props.foreignErrorParams,
       onChoice: props.onChoice,
       choicePending: props.choicePending,
       choiceError: props.choiceError,
@@ -429,6 +445,84 @@ function serverPinSwitch(props: {
 }
 
 /**
+ * The row that shows or hides one family of tools other plugins registered.
+ *
+ * The same durable policy decision the sidebar draws as chips (F-72), said in
+ * the settings page's own vocabulary: one button per configured family, pressed
+ * while this project keeps it shown, a press asking for the opposite. Without a
+ * writer the buttons are drawn disabled, so a read-only page stays read-only.
+ * @param props - the project, the families, the writer and the last refusal.
+ * @returns the setting row, with the refusal line under it when there is one.
+ */
+function foreignRow(props: {
+  projectRoot: string
+  families: readonly ForeignFamily[]
+  onForeign?: ((projectRoot: string, pattern: string, shown: boolean) => void) | undefined
+  pending?: ReadonlySet<string> | undefined
+  error?: string | undefined
+  errorCode?: string | undefined
+  errorParams?: Record<string, string> | undefined
+  last: boolean
+  t: Translate
+  hostT?: Translate | undefined
+}): ReactNode {
+  const { t } = props
+  const control =
+    props.families.length === 0
+      ? null
+      : h(
+          'span',
+          { style: STYLE.settingRowControl },
+          h(
+            'span',
+            { style: STYLE.tagList },
+            props.families.map((family) => {
+              const disabled =
+                props.onForeign === undefined || props.pending?.has(family.pattern) === true
+              return h(
+                'button',
+                {
+                  key: family.pattern,
+                  type: 'button',
+                  style: STYLE.button,
+                  'aria-pressed': family.shown,
+                  title: family.shown ? t('toolsForeignHide') : t('toolsForeignShow'),
+                  disabled,
+                  onClick: () => {
+                    if (disabled) return
+                    props.onForeign?.(props.projectRoot, family.pattern, !family.shown)
+                  },
+                },
+                t('toolsForeignChip', { pattern: family.pattern, count: family.count }),
+              )
+            }),
+          ),
+        )
+  const row = SettingRow({
+    label: t('foreign'),
+    description: props.families.length === 0 ? t('foreignEmpty') : t('foreignHint'),
+    control,
+    last: props.last && props.error === undefined,
+  })
+  if (props.error === undefined) return row
+  return h(
+    'div',
+    null,
+    row,
+    h(
+      'div',
+      { style: STYLE.noteError },
+      `${t('foreignRefused')} ${resolveHost(
+        props.hostT ?? hostTranslate(undefined),
+        props.errorCode,
+        props.errorParams,
+        props.error,
+      )}`,
+    ),
+  )
+}
+
+/**
  * The form of one project's policy: the setting rows — the mode, then one row
  * per server of the session — under the page's own note, then the pinned group
  * with the conflict report, the mounted tool list and the request preview as
@@ -458,6 +552,16 @@ export function ProjectForm(props: {
   pinErrorCode?: string | undefined
   /** Flat params of `pinErrorCode`. */
   pinErrorParams?: Record<string, string> | undefined
+  /** Show or hide one `hiddenTools` family of this project; absent = read-only. */
+  onForeign?: ((projectRoot: string, pattern: string, shown: boolean) => void) | undefined
+  /** Patterns with a family toggle in flight. */
+  foreignPending?: ReadonlySet<string> | undefined
+  /** Last refusal from a family toggle, when the host did not take it. */
+  foreignError?: string | undefined
+  /** Wire companions of `foreignError`, when the host coded the refusal (F-48). */
+  foreignErrorCode?: string | undefined
+  /** Flat params of `foreignErrorCode`. */
+  foreignErrorParams?: Record<string, string> | undefined
   /** Choose which declaration of one contested name this project shows. */
   onChoice?: ((projectRoot: string, server: string, choice: ConflictChoice) => void) | undefined
   /** Contested names with a choice write in flight. */
@@ -511,7 +615,19 @@ export function ProjectForm(props: {
         onMode: (mode) => props.onMode(props.project.projectRoot, mode),
         t,
       }),
+      last: false,
+    }),
+    foreignRow({
+      projectRoot: props.project.projectRoot,
+      families: tools?.foreign ?? [],
+      onForeign: props.onForeign,
+      pending: props.foreignPending,
+      error: props.foreignError,
+      errorCode: props.foreignErrorCode,
+      errorParams: props.foreignErrorParams,
       last: servers.length === 0,
+      t,
+      hostT: props.hostT,
     }),
     // One row per server, and since F-44 the row is also where a whole server
     // gets pinned: the name keeps its place at the right edge and the switch

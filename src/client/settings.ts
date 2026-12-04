@@ -77,10 +77,12 @@ import { DEFAULT_SETTINGS_PAGE, SettingsPageSwitch, ToolsPage, choiceKey } from 
 import type { SettingsPageKey } from './settings-tools.ts'
 import {
   conflictBody,
+  foreignBody,
   operatorBody,
   pinBody,
   policyBody,
   postConflict,
+  requestForeign,
   requestMode,
   requestPin,
 } from './policy.ts'
@@ -253,6 +255,12 @@ export const EN = {
   modeHint: 'written straight away, on the request the host assembles next',
   modeRefused: 'The host refused the mode:',
   pinRefused: 'The host refused the pin:',
+  // The tools other plugins registered that this deployment hides, and this
+  // project's own answer about each family (F-72).
+  foreign: 'From other plugins',
+  foreignHint: 'families this deployment hides until this project shows one — written straight away, like a pin',
+  foreignEmpty: 'this deployment hides no tools of other plugins',
+  foreignRefused: 'The host refused the family toggle:',
   pinList: 'pinned · written by hand, offered in every request',
   pinListEmpty: 'no pins yet — switch one on in the tool list below',
   serverAllOffered: 'all {count} of its tools are offered directly',
@@ -2252,6 +2260,16 @@ export interface SettingsPageProps extends Omit<EditorProps, 'project' | 'row'> 
   pinErrorCode?: string | undefined
   /** Flat params of `pinErrorCode`. */
   pinErrorParams?: Record<string, string> | undefined
+  /** Show or hide one `hiddenTools` family of one project; the host stores it at once. */
+  onForeign?: ((projectRoot: string, pattern: string, shown: boolean) => void) | undefined
+  /** Patterns with a family toggle in flight. */
+  foreignPending?: ReadonlySet<string> | undefined
+  /** Last refusal of a family toggle, when the host did not take it. */
+  foreignError?: string | undefined
+  /** Wire companions of `foreignError`, when the host coded the refusal (F-48). */
+  foreignErrorCode?: string | undefined
+  /** Flat params of `foreignErrorCode`. */
+  foreignErrorParams?: Record<string, string> | undefined
   /** Choose which declaration of one contested name the project shows. */
   onChoice?: ((projectRoot: string, server: string, choice: ConflictChoice) => void) | undefined
   /** Contested names with a choice write in flight, per `projectRoot` + name. */
@@ -2286,6 +2304,10 @@ export function SettingsTab(props: SettingsTabProps): ReactNode {
   // pin is in flight, and the host's refusal is shown rather than reverted.
   const [pinPending, setPinPending] = useState<ReadonlySet<string>>(() => new Set())
   const [pinRefusal, setPinRefusal] = useState<PolicyRefusal | undefined>(undefined)
+  // The foreign-family toggle (F-72): same shape as a pin write, keyed by the
+  // configured pattern rather than a tool name.
+  const [foreignPending, setForeignPending] = useState<ReadonlySet<string>>(() => new Set())
+  const [foreignRefusal, setForeignRefusal] = useState<PolicyRefusal | undefined>(undefined)
   // The durable answer to a name two declarations fight over: which of them the
   // project shows. One card disables while its own write is in flight.
   const [choicePending, setChoicePending] = useState<ReadonlySet<string>>(() => new Set())
@@ -2387,6 +2409,19 @@ export function SettingsTab(props: SettingsTabProps): ReactNode {
       onRefused: (message, messageCode, messageParams) => setPinRefusal({ message, messageCode, messageParams }),
     })
   }, [])
+  const onForeign = useCallback((projectRoot: string, pattern: string, shown: boolean): void => {
+    setForeignRefusal(undefined)
+    void requestForeign(foreignBody(projectRoot, pattern, shown), {
+      onStart: (key) => setForeignPending((previous) => new Set(previous).add(key)),
+      onSettled: (key) =>
+        setForeignPending((previous) => {
+          const next = new Set(previous)
+          next.delete(key)
+          return next
+        }),
+      onRefused: (message, messageCode, messageParams) => setForeignRefusal({ message, messageCode, messageParams }),
+    })
+  }, [])
   const onChoice = useCallback(
     (projectRoot: string, server: string, choice: ConflictChoice): void => {
       setChoiceRefusal(undefined)
@@ -2483,6 +2518,11 @@ export function SettingsTab(props: SettingsTabProps): ReactNode {
     pinError: pinRefusal?.message,
     pinErrorCode: pinRefusal?.messageCode,
     pinErrorParams: pinRefusal?.messageParams,
+    onForeign,
+    foreignPending,
+    foreignError: foreignRefusal?.message,
+    foreignErrorCode: foreignRefusal?.messageCode,
+    foreignErrorParams: foreignRefusal?.messageParams,
     onChoice,
     choicePending,
     choiceError: choiceRefusal?.message,
@@ -2633,6 +2673,11 @@ export function settingsBody(props: SettingsPageProps): ReactNode {
       pinError: props.pinError,
       pinErrorCode: props.pinErrorCode,
       pinErrorParams: props.pinErrorParams,
+      onForeign: props.onForeign,
+      foreignPending: props.foreignPending,
+      foreignError: props.foreignError,
+      foreignErrorCode: props.foreignErrorCode,
+      foreignErrorParams: props.foreignErrorParams,
       onChoice: props.onChoice,
       choicePending: props.choicePending,
       choiceError: props.choiceError,

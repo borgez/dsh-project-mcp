@@ -108,6 +108,15 @@ export async function postPin(body: PinRequest): Promise<PolicyAnswer> {
 }
 
 /**
+ * Submit one foreign-family toggle and read the host's answer.
+ * @param body - the `ForeignRequest` to post.
+ * @returns the fresh snapshot, or the host's refusal.
+ */
+export async function postForeign(body: ForeignRequest): Promise<PolicyAnswer> {
+  return postPolicy(ROUTE_ACTIONS.foreign, body)
+}
+
+/**
  * Submit one mode change and read the host's answer.
  * @param body - the `PolicyRequest` to post.
  * @returns the fresh snapshot, or the host's refusal.
@@ -159,8 +168,12 @@ interface PolicyEnvelope {
  * @returns the fresh snapshot or the refusal message.
  */
 async function postPolicy(
-  action: typeof ROUTE_ACTIONS.pin | typeof ROUTE_ACTIONS.policy | typeof ROUTE_ACTIONS.conflict,
-  body: PinRequest | PolicyRequest | ConflictRequest,
+  action:
+    | typeof ROUTE_ACTIONS.pin
+    | typeof ROUTE_ACTIONS.foreign
+    | typeof ROUTE_ACTIONS.policy
+    | typeof ROUTE_ACTIONS.conflict,
+  body: PinRequest | ForeignRequest | PolicyRequest | ConflictRequest,
 ): Promise<PolicyAnswer> {
   try {
     const response = await fetch(`${ROUTE_PREFIX}/${action}`, {
@@ -215,6 +228,40 @@ export async function requestPin(
   hooks.onStart?.(body.tool)
   const answer = await postPin(body)
   hooks.onSettled?.(body.tool)
+  if (!answer.ok) hooks.onRefused?.(answer.message, answer.messageCode, answer.messageParams)
+  return answer
+}
+
+/** Hooks a foreign-family toggle reports through, so one chip can disable itself. */
+export interface ForeignWriteHooks {
+  /** Called before the request goes out, with the pattern it is about. */
+  onStart?: (pattern: string) => void
+  /** Called after it settles, successfully or not, with the same pattern. */
+  onSettled?: (pattern: string) => void
+  /**
+   * Called only when the host refused, with its own words — and with the
+   * refusal's wire code and flat params when the host coded them (F-48).
+   */
+  onRefused?: (message: string, messageCode?: string, messageParams?: Record<string, string>) => void
+}
+
+/**
+ * Show or hide one `hiddenTools` family of one project and report what happened.
+ *
+ * The twin of {@link requestPin} for the mask: it `POST`s through
+ * {@link postForeign}, which answers rather than throws, and leaves the pending
+ * set and the refusal line to the caller.
+ * @param body - the project, the configured pattern and the direction.
+ * @param hooks - lifecycle callbacks; all optional.
+ * @returns the host's answer, for a caller that wants to keep the snapshot.
+ */
+export async function requestForeign(
+  body: ForeignRequest,
+  hooks: ForeignWriteHooks = {},
+): Promise<PolicyAnswer> {
+  hooks.onStart?.(body.pattern)
+  const answer = await postForeign(body)
+  hooks.onSettled?.(body.pattern)
   if (!answer.ok) hooks.onRefused?.(answer.message, answer.messageCode, answer.messageParams)
   return answer
 }

@@ -17,6 +17,7 @@ import type { PolicyOutcome } from './runtime.ts'
 import type {
   ConflictRequest,
   OperatorRequest,
+  ForeignRequest,
   PinRequest,
   PolicyRequest,
   SaveErrorCode,
@@ -432,6 +433,18 @@ export function createRouteHandler(
       replyPolicy(res, () => service.setPolicy(request))
       return
     }
+    if (method === 'POST' && action === 'foreign') {
+      const request = foreignRequestOf(await readJson(req))
+      if (request === undefined) {
+        send(res, 400, {
+          ok: false,
+          error: { code: 'invalid', message: 'the foreign-family body is not a well-formed toggle' },
+        })
+        return
+      }
+      replyPolicy(res, () => service.setForeign(request))
+      return
+    }
     if (method === 'POST' && action === 'conflict') {
       const request = conflictRequestOf(await readJson(req))
       if (request === undefined) {
@@ -615,6 +628,23 @@ function policyRequestOf(body: Record<string, unknown>): PolicyRequest | undefin
   if (typeof projectRoot !== 'string' || projectRoot === '') return undefined
   if (!isToolMode(mode)) return undefined
   return { projectRoot, mode }
+}
+
+/**
+ * Shape one `POST foreign` body into a {@link ForeignRequest}.
+ *
+ * Only the envelope is checked here: whether the project has a live session, and
+ * whether the pattern is one the deployment configured, are the runtime's
+ * decisions and come back as coded refusals.
+ * @param body - parsed request body.
+ * @returns the request, or `undefined` when a required field is missing.
+ */
+function foreignRequestOf(body: Record<string, unknown>): ForeignRequest | undefined {
+  const { projectRoot, pattern, shown } = body
+  if (typeof projectRoot !== 'string' || projectRoot === '') return undefined
+  if (typeof pattern !== 'string' || pattern === '') return undefined
+  if (typeof shown !== 'boolean') return undefined
+  return { projectRoot, pattern, shown }
 }
 
 /**

@@ -46,7 +46,7 @@ import type {
   SaveOutcome,
   ToolFactsOutcome,
 } from './runtime.ts'
-import type { ConflictRequest, PinRequest, PolicyRequest, SaveRequest } from './shared.ts'
+import type { ConflictRequest, ForeignRequest, PinRequest, PolicyRequest, SaveRequest } from './shared.ts'
 import { UsageStore, observeToolResults } from './usage.ts'
 import type { ToolResultEventLike, ToolResultLike } from './usage.ts'
 import { disposeRegistration, registerRoutes } from './ui.ts'
@@ -534,6 +534,12 @@ export interface ProjectMcpService {
    * @param request - project root and the mode to store.
    * @returns the fresh snapshot, or the coded refusal the route maps to a status.
    */
+  /**
+   * Show or hide one `hiddenTools` family of one project (`POST foreign`).
+   * @param request - project root, configured pattern and the direction.
+   * @returns the fresh snapshot, or the coded refusal the route maps to a status.
+   */
+  setForeign(request: ForeignRequest): PolicyOutcome
   setPolicy(request: PolicyRequest): PolicyOutcome
   /**
    * Choose which declaration of one contested `serverName` this project shows.
@@ -577,6 +583,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     toolFacts: (projectRoot, sessionId, name) => runtime.toolFactsOf(projectRoot, sessionId, name),
     save: (request) => runtime.saveEntry(request),
     setPin: (request) => runtime.setPin(request),
+    setForeign: (request) => runtime.setForeign(request),
     setPolicy: (request) => runtime.setPolicy(request),
     setConflictChoice: (request) => runtime.setConflictChoice(request),
     subscribe: (listener) => runtime.subscribe(listener),

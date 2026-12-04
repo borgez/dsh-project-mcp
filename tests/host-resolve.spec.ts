@@ -585,6 +585,7 @@ describe('the wire contract of the save channel', () => {
         'save.declaredElsewhere',
         'save.documentChanged',
         'save.documentGone',
+        'save.emptyPattern',
         'save.entryNotParsed',
         'save.globalDisabled',
         'save.invalidJson',

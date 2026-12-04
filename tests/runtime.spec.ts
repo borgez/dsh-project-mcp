@@ -854,13 +854,33 @@ describe('ProjectMcpRuntime', () => {
     // a row that folded it into `deferred` would claim tools the project never
     // declared.
     const row = runtime.snapshot().projects[0]?.sessions[0]?.tools
-    expect(row?.hidden).toEqual(['android_boot', 'android_devices'])
-    expect(row?.hiddenPatterns).toEqual(['android_*'])
+    expect(row?.foreign).toEqual([{ pattern: 'android_*', count: 2, shown: false }])
+
+    // The project keeps the family shown: the mask lifts, and the panel reads
+    // the same answer back as a pressed family.
+    const shown = runtime.setForeign({ projectRoot: project.root, pattern: 'android_*', shown: true })
+    expect(shown.ok).toBe(true)
+    expect(ctx?.restrictions).toEqual([])
+    expect(runtime.snapshot().projects[0]?.sessions[0]?.tools?.foreign).toEqual([
+      { pattern: 'android_*', count: 2, shown: true },
+    ])
+
+    // And hiding it again restores the mask without a rescan.
+    runtime.setForeign({ projectRoot: project.root, pattern: 'android_*', shown: false })
+    expect(ctx?.restrictions).toEqual([{ deny: ['android_boot', 'android_devices'] }])
 
     // A release lifts the mask instead of leaving it on a dead scope: the
     // disposer belongs to the wiring that installed it.
     await runtime.disposeAll()
     expect(ctx?.restrictions).toEqual([])
+  })
+
+  it('refuses a foreign toggle that names no pattern or no live project', () => {
+    const { runtime } = harness([], { hiddenTools: ['android_*'] })
+    expect(runtime.setForeign({ projectRoot: '/nowhere', pattern: 'android_*', shown: true }))
+      .toMatchObject({ ok: false, code: 'not-found' })
+    expect(runtime.setForeign({ projectRoot: '/nowhere', pattern: '', shown: true }))
+      .toMatchObject({ ok: false, code: 'invalid' })
   })
 
   it('lifts one name from the foreign mask when a search activates it', async () => {

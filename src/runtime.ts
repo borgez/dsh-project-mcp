@@ -89,12 +89,13 @@ import {
 import type { ParsedEntry, ParseIssue, ResolveContext } from './parse.ts'
 import { isValidLocalPrefix, resolveConflictNames } from './naming.ts'
 import { aliasesOf, isConflictChoice, isToolMode } from './policy.ts'
-import type { ConflictRequest, PinRequest, PolicyRequest, SaveErrorCode, SaveRequest } from './shared.ts'
+import type { ConflictRequest, ForeignRequest, PinRequest, PolicyRequest, SaveErrorCode, SaveRequest } from './shared.ts'
 import { DEFAULT_TOOL_POLICY } from './types.ts'
 import type {
   ConfiguredFile,
   ConflictChoice,
   EntrySnapshot,
+  ForeignFamily,
   McpSnapshot,
   ProjectSnapshot,
   PresentationOwner,
@@ -396,6 +397,8 @@ export interface PolicySource {
   setMode(projectRoot: string, mode: ToolMode): ToolPolicy
   /** Pin or unpin one tool of one project and return the policy now in force. */
   setPin(projectRoot: string, tool: string, pinned: boolean): ToolPolicy
+  /** Show or hide one `hiddenTools` pattern and return the policy now in force. */
+  setForeign(projectRoot: string, pattern: string, shown: boolean): ToolPolicy
   /**
    * Store which declaration of one contested `serverName` the project shows and
    * return the policy now in force.
@@ -705,6 +708,19 @@ function linkScopeParent(key: object, parent: object): boolean {
   } catch {
     return false
   }
+}
+
+/**
+ * One configured `hiddenTools` pattern as one session sees it: the names it
+ * selects right now and whether this project keeps the family shown.
+ */
+interface ForeignFamilyState {
+  /** The configured pattern, as written. */
+  readonly pattern: string
+  /** Names it selects, with this session's offered names already subtracted. */
+  readonly names: readonly string[]
+  /** Whether the project policy keeps the family shown. */
+  readonly shown: boolean
 }
 
 interface AgentState {
@@ -1204,16 +1220,19 @@ export class ProjectMcpRuntime {
           ? {}
           : { budgetChars: this.config.activationToolBudgetChars }),
       })
-      if (row === undefined || state.hidden === undefined) return row
-      // The foreign mask lives outside the mounted surface, so it rides along as
-      // its own field: a panel that folded it into `deferred` would claim the
-      // project mounted tools it never declared.
-      const hidden = [...state.hidden.names]
-      if (hidden.length === 0) return row
+      if (row === undefined) return row
+      // The foreign families live outside the mounted surface, so they ride along
+      // as their own field: a panel that folded them into `deferred` would claim
+      // the project mounted tools it never declared.
+      const families = this.hidingActive(state) ? this.foreignFamilyStates(state) : []
+      if (families.length === 0) return row
       return {
         ...row,
-        hidden,
-        hiddenPatterns: [...(this.config.hiddenTools ?? [])],
+        foreign: families.map((family) => ({
+          pattern: family.pattern,
+          count: family.names.length,
+          shown: family.shown,
+        })),
       }
     } catch (error) {
       this.ctx.logger.warn(
@@ -1405,6 +1424,50 @@ export class ProjectMcpRuntime {
   }
 
   /**
+   * Show or hide one `hiddenTools` family of one project.
+   *
+   * The same two refusals as {@link setPolicy} — no policy store, no live
+   * session — plus an empty pattern, which is not a family. The toggle is stored
+   * first and the project's sessions re-presented on the spot: the mask is what
+   * the next request reads, so a click that only stored the answer would look
+   * dead until the next turn.
+   * @param request - project root, configured pattern and the direction.
+   * @returns the fresh snapshot, or the refusal code the route maps to a status.
+   */
+  setForeign(request: ForeignRequest): PolicyOutcome {
+    if (typeof request.pattern !== 'string' || request.pattern === '') {
+      return {
+        ok: false,
+        code: 'invalid',
+        message: 'the foreign-family request names no pattern',
+        messageCode: 'save.emptyPattern',
+      }
+    }
+    const policy = this.options.policy
+    if (policy === undefined) {
+      return {
+        ok: false,
+        code: 'failed',
+        message: 'this host has no tool-policy store',
+        messageCode: 'save.noPolicyStore',
+      }
+    }
+    if (!this.projectKnown(request.projectRoot)) {
+      return {
+        ok: false,
+        code: 'not-found',
+        message: `no live session in ${request.projectRoot}`,
+        messageCode: 'save.noLiveSession',
+        messageParams: { projectRoot: request.projectRoot },
+      }
+    }
+    policy.setForeign(request.projectRoot, request.pattern, request.shown)
+    this.refreshPresentation(request.projectRoot)
+    this.notify()
+    return { ok: true, snapshot: this.snapshot() }
+  }
+
+  /**
    * Choose which declaration of one contested `serverName` this project shows.
    *
    * The same two refusals as {@link setPin}, plus an answer no build knows. The
@@ -1506,26 +1569,23 @@ export class ProjectMcpRuntime {
   }
 
   /**
-   * The host-plane schemas the configured patterns select, read from the
-   * registry's global view.
+   * The registry's whole host-plane catalog, read once per revision.
    *
    * These tools are inherited, never registered in a session's layer, so a
    * session's own view cannot answer the question — and reading it there would
    * also pick up this plugin's own forwarders. The result is cached against a
    * revision bumped on `tools/change`, because a host plugin that mounts later
    * is exactly the case the mask has to notice.
-   * @returns the matched schemas, in registry order.
+   * @returns the host schemas, in registry order, or none when the setting is off.
    */
   private foreignCatalog(): ToolSchemaLike[] {
-    const patterns = this.config.hiddenTools ?? []
-    if (patterns.length === 0) return []
+    if ((this.config.hiddenTools ?? []).length === 0) return []
     const cached = this.foreignCache
     if (cached !== undefined && cached.revision === this.foreignRevision) return cached.schemas
     let schemas: ToolSchemaLike[] = []
     try {
       const tools = this.ctx.tools as { schemas(scope?: object): ToolSchemaLike[] }
-      schemas = tools.schemas().filter((schema) =>
-        patterns.some((pattern) => matchToolName(schema.name, pattern)))
+      schemas = tools.schemas()
     } catch (error) {
       // A registry that cannot be read is not a reason to mask something else:
       // the last answer stands rather than being replaced by "nothing".
@@ -1537,8 +1597,45 @@ export class ProjectMcpRuntime {
   }
 
   /**
-   * The host-plane schemas this session may still ask for back: the configured
-   * patterns minus what it already offers.
+   * One entry per configured pattern: the names it selects right now and
+   * whether this project keeps it shown.
+   *
+   * Offered names are already subtracted — the session's own pins and
+   * activations stay visible whatever a pattern says, exactly like the mask
+   * built from this list. The discovery tool is exempt by identity, so a
+   * pattern that happens to match its name cannot take away the way back in.
+   * @param state - the session whose families are asked for.
+   * @returns the configured families, in configured order.
+   */
+  private foreignFamilyStates(state: AgentState): ForeignFamilyState[] {
+    const patterns = this.config.hiddenTools ?? []
+    if (patterns.length === 0) return []
+    const available = this.foreignCatalog().map((schema) => schema.name)
+    const offered = this.offeredNamesOf(state)
+    const exempt = new Set([SEARCH_TOOL_NAME])
+    const shown = new Set(this.policyFor(state.projectRoot).foreignVisible ?? [])
+    return patterns.map((pattern) => ({
+      pattern,
+      names: hiddenNamesOf({ available, patterns: [pattern], offered, exempt }),
+      shown: shown.has(pattern),
+    }))
+  }
+
+  /**
+   * The masked names one session carries right now: every family the project
+   * does not keep shown.
+   * @param state - the session whose mask is being built.
+   * @returns the names to deny, in configured-family order.
+   */
+  private maskedForeignNames(state: AgentState): string[] {
+    return this.foreignFamilyStates(state)
+      .filter((family) => !family.shown)
+      .flatMap((family) => family.names)
+  }
+
+  /**
+   * The host-plane schemas this session may still ask for back: the families it
+   * does not keep shown, minus what it already offers.
    *
    * The catalogue is what a search and the context tier rank against, so a
    * masked tool is still discoverable by name and description — which is the
@@ -1549,8 +1646,12 @@ export class ProjectMcpRuntime {
    */
   private hiddenCatalog(state: AgentState): ToolSchemaLike[] {
     if (!this.hidingActive(state)) return []
-    const offered = this.offeredNamesOf(state)
-    return this.foreignCatalog().filter((schema) => !offered.has(schema.name))
+    const masked = this.maskedForeignNames(state)
+    if (masked.length === 0) return []
+    const rank = new Map(masked.map((name, index) => [name, index]))
+    return this.foreignCatalog()
+      .filter((schema) => rank.has(schema.name))
+      .sort((left, right) => (rank.get(left.name) ?? 0) - (rank.get(right.name) ?? 0))
   }
 
   /**
@@ -1573,12 +1674,7 @@ export class ProjectMcpRuntime {
       this.releaseHiddenMask(state)
       return
     }
-    const names = hiddenNamesOf({
-      available: this.foreignCatalog().map((schema) => schema.name),
-      patterns: this.config.hiddenTools ?? [],
-      offered: this.offeredNamesOf(state),
-      exempt: new Set([SEARCH_TOOL_NAME]),
-    })
+    const names = this.maskedForeignNames(state)
     if (names.length === 0) {
       this.releaseHiddenMask(state)
       return
@@ -3827,7 +3923,7 @@ export class ProjectMcpRuntime {
         // The other plane this plugin masks: a tool another plugin registered
         // is invisible until a search names it, so the section has to say the
         // family exists and how to reach it.
-        hiddenCount: this.hiddenCatalog(state).length,
+        hiddenCount: state.hidden?.names.size ?? 0,
         hiddenPatterns: this.config.hiddenTools ?? [],
       })
     } catch (error) {

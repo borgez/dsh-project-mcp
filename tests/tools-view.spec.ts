@@ -24,7 +24,7 @@ import {
   budgetLine,
   budgetSplit,
   counterParts,
-  hiddenForeignLine,
+  foreignFamiliesRow,
   filterHiddenServers,
   filterToolRows,
   hiddenByServer,
@@ -294,28 +294,53 @@ describe('budget split', () => {
   })
 })
 
-describe('hidden foreign line', () => {
-  it('names the masked family, its size and the way back in', () => {
-    const line = texts(hiddenForeignLine(demoTools({
-      hidden: ['android_boot', 'android_devices'],
-      hiddenPatterns: ['android_*'],
-    }), t)).join(' ')
+describe('foreign families row', () => {
+  it('draws one toggle per family, with the live count and the pressed direction', () => {
+    const asked: { pattern: string; shown: boolean }[] = []
+    const tree = foreignFamiliesRow(
+      demoTools({
+        foreign: [
+          { pattern: 'android_*', count: 20, shown: false },
+          { pattern: 'ego_*', count: 37, shown: true },
+        ],
+      }),
+      { onForeign: (pattern, shown) => asked.push({ pattern, shown }) },
+      t,
+    )
+    const buttons = elements(tree).filter((element) => element.type === 'button')
+    expect(buttons.map((button) => texts(button).join(' '))).toEqual(['android_* 20', 'ego_* 37'])
+    // A shown family reads as pressed; a hidden one does not.
+    expect(buttons.map((button) => button.props['aria-pressed'])).toEqual([false, true])
+    expect(texts(tree)).toContain('from other plugins')
 
-    expect(line).toContain('2 tool(s) from other plugins hidden')
-    expect(line).toContain('android_*')
-    expect(line).toContain('search to activate one')
+    // The press asks for the opposite of what the family shows now.
+    ;(buttons[0]?.props.onClick as () => void)()
+    ;(buttons[1]?.props.onClick as () => void)()
+    expect(asked).toEqual([
+      { pattern: 'android_*', shown: true },
+      { pattern: 'ego_*', shown: false },
+    ])
   })
 
   it('draws nothing when this deployment masks no foreign tool', () => {
-    expect(hiddenForeignLine(demoTools(), t)).toBe(null)
-    expect(texts(hiddenForeignLine(demoTools({ hidden: [] }), t))).toEqual([])
+    expect(foreignFamiliesRow(demoTools(), {}, t)).toBe(null)
+    expect(foreignFamiliesRow(demoTools({ foreign: [] }), {}, t)).toBe(null)
   })
 
-  it('falls back to the setting name when the host published no patterns', () => {
-    const line = texts(hiddenForeignLine(demoTools({ hidden: ['android_boot'] }), t)).join(' ')
+  it('stays read-only without a writer, and still while a toggle is in flight', () => {
+    const tools = demoTools({ foreign: [{ pattern: 'android_*', count: 20, shown: false }] })
+    const readOnly = elements(foreignFamiliesRow(tools, {}, t)).filter((element) => element.type === 'button')
+    expect(readOnly.map((button) => button.props.disabled)).toEqual([true])
 
-    expect(line).toContain('1 tool(s)')
-    expect(line).toContain('hiddenTools')
+    const asked: string[] = []
+    const pending = elements(foreignFamiliesRow(
+      tools,
+      { onForeign: (pattern) => asked.push(pattern), pending: true },
+      t,
+    )).filter((element) => element.type === 'button')
+    expect(pending.map((button) => button.props.disabled)).toEqual([true])
+    ;(pending[0]?.props.onClick as () => void)()
+    expect(asked).toEqual([])
   })
 })
 

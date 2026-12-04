@@ -104,6 +104,7 @@ export type HostCode =
   | 'save.noPolicyStore'
   | 'save.noLiveSession'
   | 'save.unknownMode'
+  | 'save.emptyPattern'
   | 'save.unknownChoice'
   | 'save.serverNotDeclared'
   | 'save.noDeclaringDocument'
@@ -263,6 +264,8 @@ export const en: Record<HostCode, string> = {
   'save.noLiveSession': 'no live session in {projectRoot}',
   // setPolicy: a mode no assembly knows; {mode} is the JSON-stringified value.
   'save.unknownMode': 'unknown tool mode {mode}',
+  // setForeign: a toggle that names no pattern at all.
+  'save.emptyPattern': 'the foreign-family request names no pattern',
   // setConflictChoice: an answer no build knows; {choice} is the JSON-stringified value.
   'save.unknownChoice': 'unknown conflict choice {choice}',
   // saveEntry: no live row of this project carries the name.
@@ -366,6 +369,7 @@ export const zh: Record<HostCode, string> = {
   'save.noPolicyStore': '此宿主没有工具策略存储',
   'save.noLiveSession': '{projectRoot} 中没有活跃会话',
   'save.unknownMode': '未知的工具模式 {mode}',
+  'save.emptyPattern': '请求未指明外来工具族的模式',
   'save.unknownChoice': '未知的冲突选择 {choice}',
   'save.serverNotDeclared': '服务器 "{server}" 未在 {projectRoot} 中声明',
   'save.noDeclaringDocument': '服务器 "{server}" 没有可写入的声明文档',
@@ -462,6 +466,7 @@ export const ru: Record<HostCode, string> = {
   'save.noPolicyStore': 'у этого хоста нет хранилища политики инструментов',
   'save.noLiveSession': 'нет активной сессии в {projectRoot}',
   'save.unknownMode': 'неизвестный режим инструментов {mode}',
+  'save.emptyPattern': 'запрос не указывает шаблон семейства',
   'save.unknownChoice': 'неизвестный выбор конфликта {choice}',
   'save.serverNotDeclared': 'сервер "{server}" не объявлен для {projectRoot}',
   'save.noDeclaringDocument': 'у сервера "{server}" нет объявляющего документа для записи',

@@ -21,7 +21,7 @@ import type { CSSProperties, ReactNode } from 'react'
 import { ROUTE_ACTIONS, ROUTE_PREFIX, TAB_ID } from '../shared.ts'
 import type { LogEvent, McpSnapshot, ProjectSnapshot, ServerRow, ServerStatus, SessionTools, SnapshotChange, ToolFacts, ToolField, ToolMode, ToolPolicy, ToolReason } from '../types.ts'
 import { hostTranslate, resolveHost } from './locales/host.ts'
-import { operatorBody, pinBody, policyOf } from './policy.ts'
+import { foreignBody, operatorBody, pinBody, policyOf } from './policy.ts'
 import { MCP_TOOL_PREFIX, idleOf, serverOfToolName, toolCalls } from './usage-view.ts'
 import type { ProjectUsage, ToolCalls } from './usage-view.ts'
 
@@ -103,9 +103,12 @@ export const en = {
   toolsBudgetFree: 'free room in the budget or pin the tool in the project settings',
   toolsBudgetGateOff: 'the disclosure gate is off: every mounted tool goes into the request',
   // Tools other plugins registered, masked by this deployment's `hiddenTools`.
-  // They are not this project's servers, so the line says who hid them and how
-  // a model gets one back.
-  toolsHiddenForeign: '{count} tool(s) from other plugins hidden ({patterns}) — search to activate one',
+  // The row names the setting, and each family is a toggle: shown families are
+  // offered like any other tool, hidden ones come back through the search.
+  toolsForeignLabel: 'from other plugins',
+  toolsForeignChip: '{pattern} {count}',
+  toolsForeignShow: 'show this family in every request (activates its tools)',
+  toolsForeignHide: 'hide this family again until a search activates one',
   toolsBudgetBreakdown: '{used} of {total} ({percent}%)',
   toolsModeOff: 'this project’s MCP tools are switched off',
   toolsModeOffCounters: '{mounted} mounted · none offered',
@@ -1628,6 +1631,15 @@ export function ProjectMcpPanel(props: {
     },
     [project, policy, runAll],
   )
+  // A family toggle is one durable policy write, like a pin: the host answers
+  // with the fresh snapshot and the mask the next request reads.
+  const onForeign = useCallback(
+    (pattern: string, shown: boolean): void => {
+      if (project === undefined) return
+      void run(ROUTE_ACTIONS.foreign, foreignBody(project.projectRoot, pattern, shown))
+    },
+    [project, run],
+  )
   // Both operator actions are scoped to the project this tab shows: the panel
   // answers with that project's slice, and the host never starts a server for
   // another project because a row here was retried. Without a project there is
@@ -1669,6 +1681,7 @@ export function ProjectMcpPanel(props: {
         policy,
         onPin,
         onPinServer,
+        onForeign,
         onRelease: release,
         onRetry: retry,
         sessionLogCount: logsSession,
@@ -1759,6 +1772,8 @@ export interface TabBodyProps {
    * meaning: the host stores no server pin (`docs/design/contracts/policy.md`).
    */
   onPinServer?: ((server: string, names: readonly string[]) => void) | undefined
+  /** Show or hide one `hiddenTools` family of {@link project}. */
+  onForeign?: ((pattern: string, shown: boolean) => void) | undefined
   /**
    * Retry every failed mount of {@link project}; absent while nothing can be
    * written. The host route is project-scoped, so a row's own `Retry` sends the
@@ -1854,6 +1869,7 @@ export function tabBody(props: TabBodyProps): ReactNode {
       policy: props.policy,
       onPin: props.onPin,
       onPinServer: props.onPinServer,
+      onForeign: props.onForeign,
       pending: props.busy,
       t,
       hostT: props.hostT,
@@ -1944,6 +1960,8 @@ export function ToolsSection(props: {
   onPin?: ((tool: string, pinned: boolean) => void) | undefined
   /** Pin every hidden name of one server in one press (F-44). */
   onPinServer?: ((server: string, names: readonly string[]) => void) | undefined
+  /** Show or hide one `hiddenTools` family of this project. */
+  onForeign?: ((pattern: string, shown: boolean) => void) | undefined
   pending?: boolean
   t: Translate
   /** Host-namespace seat for the presentation owner's coded note (F-48). */
@@ -2521,37 +2539,56 @@ export function toolTime(at: number): string {
  * @returns the budget row, `null` when there is nothing to say, without the
  * exhausted note above it.
  */
-export function hiddenForeignLine(tools: SessionTools, t: Translate): ReactNode {
-  const hidden = tools.hidden ?? []
-  if (hidden.length === 0) return null
-  const patterns = tools.hiddenPatterns ?? []
+export function foreignFamiliesRow(
+  tools: SessionTools,
+  props: {
+    /** Toggle one family; absent draws the chips read-only. */
+    onForeign?: ((pattern: string, shown: boolean) => void) | undefined
+    /** `true` while a toggle is in flight, so the chips stay still. */
+    pending?: boolean
+  },
+  t: Translate,
+): ReactNode {
+  const families = tools.foreign ?? []
+  if (families.length === 0) return null
   return h(
     'div',
-    {
-      style: STYLE.muted,
-      // The full list on hover: the line stays one row while the reader can
-      // still see exactly which names are masked.
-      title: hidden.join(', '),
-    },
-    t('toolsHiddenForeign', {
-      count: hidden.length,
-      patterns: patterns.length === 0 ? 'hiddenTools' : patterns.join(', '),
-    }),
+    { style: STYLE.row },
+    h('span', { style: STYLE.muted }, t('toolsForeignLabel')),
+    h('span', { style: STYLE.chips }, families.map((family) => {
+      const disabled = props.onForeign === undefined || props.pending === true
+      return h(
+        'button',
+        {
+          key: family.pattern,
+          type: 'button',
+          'aria-pressed': family.shown,
+          disabled,
+          title: family.shown ? t('toolsForeignHide') : t('toolsForeignShow'),
+          style: family.shown ? { ...STYLE.filterChip, ...STYLE.filterChipOn } : STYLE.filterChip,
+          // A disabled button never fires in a browser; the guard keeps the
+          // pure tree honest for a caller that resolves the handler directly.
+          onClick: () => {
+            if (disabled) return
+            props.onForeign?.(family.pattern, !family.shown)
+          },
+        },
+        t('toolsForeignChip', { pattern: family.pattern, count: family.count }),
+      )
+    })),
   )
 }
 
 /**
- * The line naming tools other plugins registered that this deployment masks.
+ * The budget row of Surface A, one branch per state the host can publish.
  *
- * A separate line rather than a change to {@link budgetLine}: the budget line
- * measures this project's mounted surface, and the mask selects from catalogs
- * this project never declared. Folding the two would make one number claim two
- * different sets. The line carries its own tooltip with the masked names,
- * because the row is one line and "which ones" is the question a reader asks
- * next.
+ * A row of its own rather than part of {@link foreignFamiliesRow}: the budget
+ * line measures this project's mounted surface, and the foreign families select
+ * from catalogs this project never declared — folding the two into one number
+ * would be a claim about neither.
  * @param tools - one session's tool offer.
  * @param t - translate seat.
- * @returns the muted line, or `null` when nothing foreign is masked.
+ * @returns the budget row, or `null` when there is nothing to say.
  */
 export function budgetLine(tools: SessionTools, t: Translate): ReactNode {
   if (tools.deferring) {
@@ -3319,6 +3356,8 @@ export function ToolsView(props: {
    * expands them into the pin list the host stores.
    */
   onPinServer?: ((server: string, names: readonly string[]) => void) | undefined
+  /** Show or hide one `hiddenTools` family of this project; absent = read-only. */
+  onForeign?: ((pattern: string, shown: boolean) => void) | undefined
   /** `true` while a pin request is in flight, so the buttons stay still. */
   pending?: boolean
   /** The one row whose detail block is open, when a row is open. */
@@ -3521,7 +3560,10 @@ export function ToolsView(props: {
     policy.mode === 'direct'
       ? h('div', { style: STYLE.muted }, t('toolsModeDirect'))
       : budgetLine(tools, t),
-    hiddenForeignLine(tools, t),
+    foreignFamiliesRow(tools, {
+      ...(props.onForeign === undefined ? {} : { onForeign: props.onForeign }),
+      ...(props.pending === undefined ? {} : { pending: props.pending }),
+    }, t),
     split.exhausted
       ? h('div', { style: STYLE.warnNote }, `${t('toolsBudgetExhausted')} — ${t('toolsBudgetFree')}`)
       : null,

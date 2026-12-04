@@ -23,6 +23,8 @@ export const PACKAGE_NAME = 'dsh-project-mcp'
 export const ROUTE_ACTIONS = {
   /** `GET`: the current snapshot. */
   snapshot: 'snapshot',
+  /** `POST`: show or hide one `hiddenTools` family of one project. */
+  foreign: 'foreign',
   /** `POST`: ask for a rescan; answers as soon as the request is accepted. */
   sync: 'sync',
   /** `POST`: drop this project's failed mounts and re-mount them; answers once they are dropped. */
@@ -73,6 +75,22 @@ export interface PinRequest {
   readonly tool: string
   /** `true` pins it, `false` unpins it. */
   readonly pinned: boolean
+}
+
+/**
+ * Keep one `hiddenTools` family shown in one project, or hide it again.
+ *
+ * The pattern travels as the deployment configured it (`android_*`), not as a
+ * family name the panel derived: the policy stores the setting's own vocabulary,
+ * and a pattern removed from `hiddenTools` later simply selects nothing.
+ */
+export interface ForeignRequest {
+  /** Project root the toggle belongs to. */
+  readonly projectRoot: string
+  /** Configured `hiddenTools` pattern, eg `android_*`. */
+  readonly pattern: string
+  /** `true` keeps the family shown, `false` hides it again. */
+  readonly shown: boolean
 }
 
 /** Set one project's tool mode. Pins travel in their own request. */

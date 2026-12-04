@@ -516,7 +516,8 @@ to them:
   from a plugin that mounts later). The new mask is installed **before** the old
   one is released, so the overlap only narrows what is visible; a name that is
   already offered never enters the mask.
-- **How it comes back.** `mcp_search_tools` ranks the masked family together with
+- **How it comes back.** A family the project keeps shown is offered like any
+  other inherited tool. Otherwise `mcp_search_tools` ranks the masked family together with
   the project's MCP tools, and the context tier offers a match from the task text
   (`android` for an emulator task, `ego` for a browser one), so the model gets
   the name from the next step on. The guidance section names the family and its
@@ -525,9 +526,17 @@ to them:
   (no way back in), a session on a route that cannot declare a tool after its
   first request (`LlmResolvedModelInfo.toolUpdate` absent — the mask would be
   permanent), and `direct` mode, which promises that nothing is deferred.
-- **What it costs.** Nothing while masked. The panel's tools block adds one
-  muted line naming the count and the patterns; `SessionTools.hidden` carries
-  the names, apart from the project's own `deferred` count.
+- **The panel toggles a whole family.** The tools block draws one chip per
+  configured pattern (`android_* 20`, `ego_* 37`) with the live count, pressed
+  for a family this project keeps shown. A press is one durable policy write,
+  `POST <prefix>/foreign {projectRoot, pattern, shown}` — the same
+  `$DSH_HOME/dsh-project-mcp-policy.json` the mode and the pins live in, so a
+  phone-automation project can show `android_*` for good without touching the
+  profile and every other project keeps it hidden. `SessionTools.foreign`
+  carries the families; they stay apart from the project's own `deferred`
+  count.
+- **What it costs.** Nothing while masked; a shown family costs exactly what it
+  did before this feature existed.
 
 Measured on this repository's own desktop profile (2026-12-04): the live request
 carried 149 schemas ≈ 38.3 k tokens, of which `android_*` was ≈ 8.8 k, `ego_*`

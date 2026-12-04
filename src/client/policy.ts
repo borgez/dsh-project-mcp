@@ -15,7 +15,7 @@
  */
 
 import { ROUTE_ACTIONS, ROUTE_PREFIX } from '../shared.ts'
-import type { ConflictRequest, OperatorRequest, PinRequest, PolicyRequest } from '../shared.ts'
+import type { ConflictRequest, ForeignRequest, OperatorRequest, PinRequest, PolicyRequest } from '../shared.ts'
 import { DEFAULT_TOOL_POLICY } from '../types.ts'
 import type { ConflictChoice, ProjectSnapshot, ToolMode, ToolPolicy } from '../types.ts'
 
@@ -35,6 +35,22 @@ export function policyOf(project: Pick<ProjectSnapshot, 'policy'>): ToolPolicy {
 /** The body the host expects for one pin or unpin, per `PinRequest`. */
 export function pinBody(projectRoot: string, tool: string, pinned: boolean): PinRequest {
   return { projectRoot, tool, pinned }
+}
+
+/**
+ * The body the host expects for one family toggle, per `ForeignRequest`.
+ *
+ * The pattern travels as the deployment configured it, never as a family name
+ * the panel derived: the policy speaks the setting's own vocabulary, so a
+ * pattern removed later stops selecting anything without leaving a stale entry
+ * the panel invented.
+ * @param projectRoot - the project the toggle belongs to.
+ * @param pattern - configured `hiddenTools` pattern.
+ * @param shown - `true` keeps the family shown, `false` hides it again.
+ * @returns the request body.
+ */
+export function foreignBody(projectRoot: string, pattern: string, shown: boolean): ForeignRequest {
+  return { projectRoot, pattern, shown }
 }
 
 /** The body the host expects for one mode change, per `PolicyRequest`. */

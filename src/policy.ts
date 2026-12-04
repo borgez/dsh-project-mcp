@@ -134,6 +134,15 @@ export function aliasesOf(policy: ToolPolicy | undefined): Readonly<Record<strin
 }
 
 /**
+ * The patterns one project keeps shown, as the writers pass them on.
+ * @param policy - the entry being rewritten, when it has one.
+ * @returns the shown patterns, or none.
+ */
+function foreignOf(policy: ToolPolicy | undefined): readonly string[] {
+  return policy?.foreignVisible ?? []
+}
+
+/**
  * Store one contested name's answer, keeping the mode, the pins and the other
  * names.
  *
@@ -176,7 +185,7 @@ export function withConflictChoice(
 export function withMode(state: PolicyState, projectRoot: string, mode: ToolMode): PolicyState {
   const current = policyFor(state, projectRoot)
   if (current.mode === mode) return state
-  return { ...state, [projectRoot]: normalizePolicy(mode, current.pins, aliasesOf(current)) }
+  return { ...state, [projectRoot]: normalizePolicy(mode, current.pins, aliasesOf(current), foreignOf(current)) }
 }
 
 /**
@@ -204,7 +213,41 @@ export function withPin(
   const has = current.pins.includes(tool)
   if (pinned === has) return state
   const pins = pinned ? [...current.pins, tool] : current.pins.filter((name) => name !== tool)
-  return { ...state, [projectRoot]: normalizePolicy(current.mode, pins, aliasesOf(current)) }
+  return { ...state, [projectRoot]: normalizePolicy(current.mode, pins, aliasesOf(current), foreignOf(current)) }
+}
+
+/**
+ * Show or hide one `hiddenTools` pattern for one project.
+ *
+ * The list keeps the order the user pressed in — appending a shown pattern,
+ * removing exactly the one turned off — because the panel lists the families in
+ * configured order and a re-shown family must not jump to the front. A pattern
+ * is not validated against the deployment's config: a toggle pressed for a
+ * pattern that is later removed from `hiddenTools` stays stored and simply
+ * selects nothing.
+ *
+ * @param state - policies before the change.
+ * @param projectRoot - project root the toggle belongs to.
+ * @param pattern - configured `hiddenTools` pattern, eg `android_*`.
+ * @param shown - `true` keeps the family shown, `false` hides it again.
+ * @returns a new state, or the input when the list did not change.
+ */
+export function withForeign(
+  state: PolicyState,
+  projectRoot: string,
+  pattern: string,
+  shown: boolean,
+): PolicyState {
+  const current = policyFor(state, projectRoot)
+  const has = foreignOf(current).includes(pattern)
+  if (shown === has) return state
+  const foreignVisible = shown
+    ? [...foreignOf(current), pattern]
+    : foreignOf(current).filter((entry) => entry !== pattern)
+  return {
+    ...state,
+    [projectRoot]: normalizePolicy(current.mode, current.pins, aliasesOf(current), foreignVisible),
+  }
 }
 
 /**
@@ -219,14 +262,21 @@ export function withPin(
  * @param mode - mode in force.
  * @param pins - pinned names, in order.
  * @param aliases - choices per contested name.
+ * @param foreignVisible - `hiddenTools` patterns this project keeps shown.
  * @returns the entry to store.
  */
 function normalizePolicy(
   mode: ToolMode,
   pins: readonly string[],
   aliases: Readonly<Record<string, ConflictChoice>>,
+  foreignVisible: readonly string[] = [],
 ): ToolPolicy {
-  return Object.keys(aliases).length === 0 ? { mode, pins } : { mode, pins, aliases }
+  return {
+    mode,
+    pins,
+    ...Object.keys(aliases).length === 0 ? {} : { aliases },
+    ...foreignVisible.length === 0 ? {} : { foreignVisible: [...foreignVisible] },
+  }
 }
 
 /**
@@ -260,6 +310,7 @@ export function parsePolicyDocument(text: string): PolicyState | undefined {
     if (
       policy.mode === DEFAULT_TOOL_POLICY.mode &&
       policy.pins.length === 0 &&
+      foreignOf(policy).length === 0 &&
       Object.keys(aliasesOf(policy)).length === 0
     ) {
       continue
@@ -309,6 +360,19 @@ export class PolicyStore {
   /** Pin or unpin one name of one project and schedule the debounced write. */
   setPin(projectRoot: string, tool: string, pinned: boolean): ToolPolicy {
     this.commit(withPin(this.state, projectRoot, tool, pinned))
+    return policyFor(this.state, projectRoot)
+  }
+
+  /**
+   * Keep one `hiddenTools` family shown in one project, or hide it again, and
+   * schedule the debounced write.
+   * @param projectRoot - project root the toggle belongs to.
+   * @param pattern - configured `hiddenTools` pattern.
+   * @param shown - `true` shows the family, `false` hides it.
+   * @returns the project's policy after the change.
+   */
+  setForeign(projectRoot: string, pattern: string, shown: boolean): ToolPolicy {
+    this.commit(withForeign(this.state, projectRoot, pattern, shown))
     return policyFor(this.state, projectRoot)
   }
 
@@ -413,7 +477,19 @@ function sanitizePolicy(value: unknown): ToolPolicy | undefined {
       aliases[server] = choice
     }
   }
-  return normalizePolicy(isToolMode(value.mode) ? value.mode : DEFAULT_TOOL_POLICY.mode, pins, aliases)
+  const foreignVisible: string[] = []
+  if (Array.isArray(value.foreignVisible)) {
+    for (const pattern of value.foreignVisible) {
+      if (typeof pattern !== 'string' || pattern === '' || foreignVisible.includes(pattern)) continue
+      foreignVisible.push(pattern)
+    }
+  }
+  return normalizePolicy(
+    isToolMode(value.mode) ? value.mode : DEFAULT_TOOL_POLICY.mode,
+    pins,
+    aliases,
+    foreignVisible,
+  )
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

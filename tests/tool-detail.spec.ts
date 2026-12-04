@@ -295,6 +295,7 @@ function service(overrides: Partial<ProjectMcpService> = {}): {
       release: async (agentId) => runtime.release(agentId),
       save: async () => ({ ok: true, snapshot: runtime.snapshot() }),
       setPin: () => ({ ok: true, snapshot: runtime.snapshot() }),
+      setForeign: () => ({ ok: true, snapshot: runtime.snapshot() }),
       setPolicy: () => ({ ok: true, snapshot: runtime.snapshot() }),
       setConflictChoice: () => ({ ok: true, snapshot: runtime.snapshot() }),
       toolFacts: (projectRoot, sessionId, name) =>

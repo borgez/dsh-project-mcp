@@ -24,6 +24,7 @@ import {
   parsePolicyDocument,
   policyFor,
   withConflictChoice,
+  withForeign,
   withMode,
   withPin,
 } from '../src/policy.ts'
@@ -103,6 +104,58 @@ describe('policy model', () => {
     for (const value of ['sometimes', '', 'DISCLOSURE', 7, undefined, null, {}]) {
       expect(isToolMode(value)).toBe(false)
     }
+  })
+})
+
+describe('foreign families', () => {
+  it('keeps a pattern shown or hidden without disturbing the mode or the pins', () => {
+    let state: PolicyState = withPin({}, '/repo', 'mcp__tglider__workspace', true)
+    state = withForeign(state, '/repo', 'android_*', true)
+
+    expect(state['/repo']).toEqual({
+      mode: 'disclosure',
+      pins: ['mcp__tglider__workspace'],
+      foreignVisible: ['android_*'],
+    })
+    // The list keeps the order the user pressed in.
+    state = withForeign(state, '/repo', 'ego_*', true)
+    expect(state['/repo']?.foreignVisible).toEqual(['android_*', 'ego_*'])
+    // The same press twice is not a second entry and schedules no write.
+    expect(withForeign(state, '/repo', 'ego_*', true)).toBe(state)
+    // Hiding again removes exactly that pattern.
+    state = withForeign(state, '/repo', 'android_*', false)
+    expect(state['/repo']?.foreignVisible).toEqual(['ego_*'])
+    expect(policyFor(state, '/repo').pins).toEqual(['mcp__tglider__workspace'])
+    // Another project keeps its own answer.
+    expect(withForeign(state, '/elsewhere', 'ego_*', false)['/repo']).toEqual(state['/repo'])
+  })
+
+  it('survives the document round-trip and drops what a hand edit got wrong', () => {
+    const dir = tmp()
+    const file = join(dir, 'policy.json')
+    const store = new PolicyStore({ file, flushMs: 60_000 })
+    store.setForeign('/repo', 'android_*', true)
+    store.flush()
+    store.dispose()
+
+    const parsed = parsePolicyDocument(readFileSync(file, 'utf8'))
+    expect(parsed?.['/repo']?.foreignVisible).toEqual(['android_*'])
+
+    // A foreignVisible that is not a string list is no answer at all, and an
+    // empty or repeated entry is dropped rather than kept.
+    const edited = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>
+    ;(edited.projects as Record<string, Record<string, unknown>>)['/repo'] = {
+      mode: 'off',
+      pins: [],
+      foreignVisible: ['android_*', '', 7, 'android_*'],
+    }
+    expect(parsePolicyDocument(JSON.stringify(edited))?.['/repo']?.foreignVisible).toEqual(['android_*'])
+    ;(edited.projects as Record<string, Record<string, unknown>>)['/repo'] = {
+      mode: 'off',
+      pins: [],
+      foreignVisible: 'android_*',
+    }
+    expect(parsePolicyDocument(JSON.stringify(edited))?.['/repo']?.foreignVisible).toBeUndefined()
   })
 })
 

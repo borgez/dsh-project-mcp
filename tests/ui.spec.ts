@@ -10,6 +10,7 @@ import type { ProjectMcpService } from '../src/index.ts'
 import { clear as clearLogs, record as recordLog } from '../src/logs.ts'
 import type {
   ConflictRequest,
+  ForeignRequest,
   PinRequest,
   PolicyRequest,
   SaveErrorCode,
@@ -54,6 +55,7 @@ function fakeService(overrides: Partial<ProjectMcpService> = {}) {
     },
     save: async () => ({ ok: true, snapshot: SNAPSHOT }),
     setPin: () => ({ ok: true, snapshot: SNAPSHOT }),
+    setForeign: () => ({ ok: true, snapshot: SNAPSHOT }),
     setPolicy: () => ({ ok: true, snapshot: SNAPSHOT }),
     setConflictChoice: () => ({ ok: true, snapshot: SNAPSHOT }),
     // `GET tool` is covered by `tests/tool-detail.spec.ts`; here the stub only
@@ -423,6 +425,45 @@ describe('panel routes', () => {
     expect(asked).toEqual([
       { projectRoot: '/tmp/repo', tool: 'mcp__tglider__workspace', pinned: true },
     ])
+  })
+
+  it('toggles a foreign family and answers with the fresh snapshot', async () => {
+    const asked: ForeignRequest[] = []
+    const { service } = fakeService({
+      setForeign: (request) => {
+        asked.push(request)
+        return { ok: true, snapshot: SNAPSHOT }
+      },
+    })
+    const captured = await call(createRouteHandler(service), 'POST', `${ROUTE_PREFIX}/foreign`, {
+      projectRoot: '/tmp/repo',
+      pattern: 'android_*',
+      shown: true,
+    })
+
+    expect(captured.status).toBe(200)
+    expect(captured.body).toEqual({ ok: true, value: SNAPSHOT })
+    expect(asked).toEqual([{ projectRoot: '/tmp/repo', pattern: 'android_*', shown: true }])
+  })
+
+  it('rejects a foreign toggle without a pattern or a direction, without calling the service', async () => {
+    const asked: ForeignRequest[] = []
+    const { service } = fakeService({
+      setForeign: (request) => {
+        asked.push(request)
+        return { ok: true, snapshot: SNAPSHOT }
+      },
+    })
+    for (const body of [
+      { projectRoot: '/tmp/repo', shown: true },
+      { projectRoot: '/tmp/repo', pattern: '', shown: true },
+      { projectRoot: '/tmp/repo', pattern: 'android_*', shown: 'yes' },
+    ]) {
+      const captured = await call(createRouteHandler(service), 'POST', `${ROUTE_PREFIX}/foreign`, body)
+      expect(captured.status).toBe(400)
+      expect(captured.body?.error?.code).toBe('invalid')
+    }
+    expect(asked).toEqual([])
   })
 
   it('rejects a pin body that is not a complete request, without calling the service', async () => {

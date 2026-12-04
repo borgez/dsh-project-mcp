@@ -456,20 +456,36 @@ export interface SessionTools {
    */
   readonly deferring: boolean
   /**
-   * Names this session masks because another plugin registered them and this
-   * deployment lists them in `hiddenTools`, sorted. They are not part of
-   * {@link SessionTools.mounted}: they belong to other plugins' tool catalogs,
-   * cost the request while visible, and are lifted one name at a time through
-   * `mcp_search_tools`. Absent when nothing is masked, so a panel that does not
-   * know `hiddenTools` renders exactly what it did before.
+   * Tools other plugins registered that this deployment's `hiddenTools` setting
+   * selects, one entry per configured pattern, in configured order.
+   *
+   * They are not part of {@link SessionTools.mounted}: they belong to other
+   * plugins' catalogs, cost the request while visible, and are lifted by a
+   * search or by the project keeping a family shown. Absent when the setting is
+   * empty or does not apply to this session, so a panel that does not know
+   * `hiddenTools` renders exactly what it did before.
    */
-  readonly hidden?: readonly string[]
+  readonly foreign?: readonly ForeignFamily[]
+}
+
+/**
+ * One family of tools other plugins registered, as the panel's toggle reads it.
+ *
+ * A family is one configured `hiddenTools` pattern: `android_*` selects twenty
+ * `android_*` names today, and the count is the live one, not the size the
+ * pattern had when the profile was written.
+ */
+export interface ForeignFamily {
+  /** The configured pattern, as written, e.g. `android_*`. */
+  readonly pattern: string
+  /** Names that pattern selects in this session right now. */
+  readonly count: number
   /**
-   * The configured `hiddenTools` patterns that selected {@link SessionTools.hidden},
-   * as written: the panel says "20 hidden (android_*, ego_*)" rather than
-   * leaving the reader to find the profile document.
+   * `true` when this project keeps the family shown: the project policy's
+   * `foreignVisible` lists the pattern, so its names are offered like any other
+   * tool of another plugin.
    */
-  readonly hiddenPatterns?: readonly string[]
+  readonly shown: boolean
 }
 
 /** How one project's MCP tools are offered to the model. */
@@ -519,6 +535,13 @@ export interface ToolPolicy {
    * back, and a pin that silently disappeared would be a surprise.
    */
   readonly pins: readonly string[]
+  /**
+   * `hiddenTools` patterns this project keeps shown, in the order they were
+   * pressed. A pattern listed here selects nothing to mask: the family is
+   * offered like any other third-party tool. Absent means every configured
+   * family stays hidden, which is the shipped answer.
+   */
+  readonly foreignVisible?: readonly string[]
   /**
    * Choice per contested `serverName`. Optional so every fixture, host and
    * stored document written before this field existed keeps meaning exactly

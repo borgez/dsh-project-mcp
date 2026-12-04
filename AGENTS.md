@@ -78,8 +78,24 @@ done; `docs/roadmap.md` is the phased backlog it draws from. Both follow one con
   roadmap.
 - **Noticed a problem outside the current task? Write an `idea` row and go back to your task.**
   A finding that only lives in a chat message is lost by the next session.
-- Documentation is part of the work, in the same pass: new unit → a row in `docs/features.md`;
-  a changed convention → this file; a changed surface → the matching `docs/design/*` doc.
+- **Spec sync is part of the change, never a later commit.** A code edit that changes behaviour,
+  copy, a value's source or a drawn element lands in the **same commit** as the document that
+  promises it. A spec that lags the code is a defect of the change, not follow-up work, and it is
+  not fixed by a chat message or a comment. Map the change before writing the commit message:
+
+  | What changed | What moves with it |
+  |---|---|
+  | a drawn element, its order, copy or state | `docs/design/contracts/surfaces.md` (its §), `docs/design/contracts/single-surface.md` when the tab's block order moves, and `mockups/harness.html` + `src/client/design-fixtures.ts` when the stand draws it |
+  | a rule behind a value, a mode, a write or a transport | the matching `contracts/{policy,write-path,bridge}.md` |
+  | a frozen expected value in the parity gate | its literal in `scripts/design-parity.mjs` **and** the rationale in `surfaces.md` §9 — the doc explains, the script decides |
+  | a new unit | its `F-NN` row in `docs/features.md`, with the touched files in the row's last column |
+  | a user-facing config key or behaviour | `README.md`; a changed convention or process | this file |
+  | UI copy | all three dictionaries in the same edit (`ui.ts` zh/en/ru; host messages in `locales/host.ts`) — the `Record` types make a missed key a compile error, and `pnpm check`'s audit catches the literals |
+
+  The design entry (`docs/design/README.md` §2) keeps one row per decision, so a surface that
+  gained behaviour gets a row there too. `pnpm check`, `pnpm e2e` and `pnpm design:parity` catch
+  dictionaries, boot failures and computed styles; nothing greps prose, so the mapping above is
+  the author's own gate.
 
 The DSH task board (plugin `dsh-taskboard`) is the live view of the same registry, not a second
 backlog: one card per `F-NN`, title starting with the number, description holding what the row

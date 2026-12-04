@@ -138,16 +138,20 @@ re-entry it causes:
 
 - **A deferred subset is part of the set.** Since DSH 0.2.2 the request's declared schemas are
   provider-owned (`systemPrompt.tools()`, attached after the `system-prompt/assemble` waterfall),
-  so the plugin's presentation rides these forwarders: `forwardProjectTools` takes a `deferred`
-  predicate and stamps `deferLoading` on those definitions, which an adapter that understands the
-  flag (`dsh-llm-pi-ai`) leaves out of the wire request while the registry keeps the tool admitted
-  for dispatch — hidden from the model, still callable by its exact full name. The flag is baked in
-  at registration, so a pass whose names matched but whose deferred subset moved must still
-  re-register: `ForwardBatch` reads `deferred()` once per pass and compares it with `sameNameSet`,
-  and `sync` is otherwise free again. The runtime recomputes that subset from the offered set
-  (`ActivationState` plus the context window plus pins), which is why
-  `ActivationWiringOptions.onOfferedChanged` exists: an activation, a compaction, an advance and a
-  policy edit each queue one `note`, never a sync on the caller's stack.
+  so the plugin's presentation rides these forwarders. Since F-72 the marker is **not** used: a
+  deferred name is registered under a per-step `when` condition (`register(def, { when: () => false })`),
+  which the registry's `resolve()` evaluates before the executor's description and before
+  dispatch, so the schema is absent from the request on **every** route instead of only on an
+  adapter that understands `deferLoading` (only pi-ai drops it; the deepseek adapter sends the
+  schema with an Anthropic-only flag). Activation re-registers the same forwarder with no
+  condition. The runtime recomputes the deferred subset from the offered set (`ActivationState`
+  plus the context window plus pins), which is why `ActivationWiringOptions.onOfferedChanged`
+  exists: an activation, a compaction, an advance and a policy edit each queue one `note`, never
+  a sync on the caller's stack. A batch whose names matched but whose deferred subset moved still
+  re-registers (`ForwardBatch` reads `deferred()` once per pass and compares it with
+  `sameNameSet`) — the condition is per registration, so the pass is what flips it. A hidden
+  forwarder is therefore registered, not admitted: a call by its exact name answers
+  `unknown tool` until the name is activated.
 
 A set change is always the whole batch: a server that added or removed tools leaves behind
 neither a partial set nor a dead forwarder.

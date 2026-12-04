@@ -86,6 +86,38 @@ the decision has a price the interface must state, not hide:
   pinned separately: pins "on the server" and "on the name" are indistinguishable in the store.
   That is why the page toggle reads as "the whole server is pinned", not as "some of it".
 
+## Foreign families — `hiddenTools` and `foreignVisible` (F-72)
+
+The deployment's `hiddenTools` setting (profile config) names patterns of tools **other plugins**
+registered; a project can keep a whole family shown. The decision is durable project state, next
+to the mode and the pins:
+
+- **What is stored.** `ToolPolicy.foreignVisible?: readonly string[]` — the configured patterns
+  (`android_*`, `ego_*`), in press order. Absent or empty means every configured family stays
+  hidden, which is the shipped answer; the document gains the field only when a project keeps one
+  shown, and a hand-edited list is sanitized (non-string, empty and repeated entries dropped).
+- **The route.** `POST <prefix>/foreign { projectRoot, pattern, shown }` → `setForeign`, the same
+  refusals as the other policy writes (no store → `failed`, no live session → `not-found`, an
+  empty pattern → `invalid`/`save.emptyPattern`). It answers with the snapshot rebuilt on the spot
+  and re-presents the project's sessions; it never rescans a document.
+- **The mask.** Each session's own scope carries one `ctx.tools.restrict({ deny })` over the
+  matched, not-offered names of the families it does not keep shown. A move installs the new mask
+  **before** lifting the old one — restrictions intersect, so the overlap only narrows — and a
+  `tools/change` subscription keeps it level with a plugin that mounts later. The host catalog is
+  read from the registry's **global** view, because these tools are inherited, never registered in
+  the session's layer.
+- **Where it does nothing.** `hiddenTools: []`, `activationEnabled: false` (no search, no way
+  back), a route without `toolUpdate` (its declaration list cannot change later), and `direct`
+  (which promises that nothing is deferred). `off` masks nothing extra: it already offers none of
+  the project's own tools.
+- **What it is not.** A shown family is **not** a pin and does not join `policy.pins`: a pin is a
+  name this plugin offers in every request, a shown family is one the plugin never masks. Pins
+  keep priority — an offered name never enters the mask whatever its family says.
+- **Who shows it.** Both surfaces draw one chip per configured family with its live count and the
+  press direction (`toolsForeignShow` / `toolsForeignHide`); the guidance section names the masked
+  count and the discovery call; `mcp_search_tools` ranks the masked names beside the project's own
+  MCP tools, so a family is always reachable by search.
+
 ## The choice on a `serverName` conflict (F-39)
 
 `mcp-client` reserves `serverName` in a scope, so the profile instance and a project document with

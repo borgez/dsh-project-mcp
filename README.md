@@ -525,7 +525,11 @@ to them:
 - **When it does nothing.** No patterns (the default), `activationEnabled: false`
   (no way back in), a session on a route that cannot declare a tool after its
   first request (`LlmResolvedModelInfo.toolUpdate` absent — the mask would be
-  permanent), and `direct` mode, which promises that nothing is deferred.
+  permanent), and `direct` mode, which promises that nothing is deferred. The
+  route's answer is **awaited before the step's assembly** whenever patterns are
+  configured: without that, the mask would hide the family for the first step
+  and lift it on the next, which the transcript records as tools appearing that
+  nobody asked for.
 - **The panel toggles a whole family.** The tools block draws one chip per
   configured pattern (`android_* 20`, `ego_* 37`) with the live count, pressed
   for a family this project keeps shown. A press is one durable policy write,

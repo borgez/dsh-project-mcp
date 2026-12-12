@@ -498,6 +498,34 @@ describe('scope wiring', () => {
     expect(offersSearch(offered)).toBe(true)
   })
 
+  it('never offers a name the context tier may not present', async () => {
+    // A family the deployment masks: discoverable through the whole catalogue,
+    // but kept out of the tier's pool. An offer presents the name, which lifts
+    // its mask, so a tier ranking the masked catalogue would flash the family
+    // in and out of the request — the transcript's `Tool added:`/`Tool removed:`.
+    const masked = tool('mcp__android__tap_row', 'android tap_row helper for phones')
+    const ctx = new FakeScopeCtx()
+    let activation = createActivationState()
+    installActivation({
+      ctx: ctx as unknown as ActivationContextLike,
+      state: () => activation,
+      setState: (next) => {
+        activation = next
+      },
+      available: () => [...SCHEMAS, masked],
+      autoAvailable: () => SCHEMAS,
+      toolBudgetChars: 0,
+    })
+
+    ctx.emitSessionEvent(userMessage('android tap_row helper for phones'))
+    expect(mcpNames(await ctx.assemble())).not.toContain('mcp__android__tap_row')
+
+    // Discovery is still the way in: masking is not deletion.
+    const search = ctx.registered.get(SEARCH_TOOL_NAME)
+    await search?.execute({ query: 'tap_row' }, {})
+    expect(mcpNames(await ctx.assemble())).toContain('mcp__android__tap_row')
+  })
+
   it('re-offers the same tools after an inner listener rebuilt a trimmed list', async () => {
     const ctx = new FakeScopeCtx()
     wiring(ctx, () => SCHEMAS)

@@ -110,13 +110,21 @@ to the mode and the pins:
   back), a route without `toolUpdate` (its declaration list cannot change later), and `direct`
   (which promises that nothing is deferred). `off` masks nothing extra: it already offers none of
   the project's own tools.
+- **When it is decided.** The route capability is a call to the llm service, so the mask is only
+  as good as the answer behind it: with patterns configured, that answer is awaited on
+  `agent/pre-step` **before** the step's assembly, not fired off beside it. An unawaited probe
+  hides for the first step and lifts the mask on the next, and the transcript records the
+  difference as a tool-registry update — the "tools appeared" row the feature exists to remove.
 - **What it is not.** A shown family is **not** a pin and does not join `policy.pins`: a pin is a
   name this plugin offers in every request, a shown family is one the plugin never masks. Pins
   keep priority — an offered name never enters the mask whatever its family says.
 - **Who shows it.** Both surfaces draw one chip per configured family with its live count and the
   press direction (`toolsForeignShow` / `toolsForeignHide`); the guidance section names the masked
   count and the discovery call; `mcp_search_tools` ranks the masked names beside the project's own
-  MCP tools, so a family is always reachable by search.
+  MCP tools, so a family is always reachable by search — and only that call presents one:
+  the context tier ranks what the request already carries, because an offer lifts the mask
+  and the family would flash in and out of the request on every step (`Tool added: …` /
+  `Tool removed: …`).
 
 ## The choice on a `serverName` conflict (F-39)
 

@@ -407,8 +407,10 @@ function harness(
    * What the llm service answers about the session's route. Absent means the
    * host publishes no `llm` service at all, which is the shipped degradation:
    * the capability stays unknown and the presentation keeps its deferral path.
+   * `delayMs` makes the answer arrive after that many milliseconds, which is
+   * how a test can see whether the step waited for it.
    */
-  route?: { toolUpdate?: string },
+  route?: { toolUpdate?: string; delayMs?: number },
   /**
    * Tools other plugins registered at the host scope, visible to every session
    * and to the registry's global read. This is the plane `hiddenTools` masks.
@@ -519,7 +521,12 @@ function harness(
         }
       }
       if (name === 'llm' && route !== undefined) {
-        return { resolveModelInfo: async () => route }
+        return {
+          resolveModelInfo: async () => {
+            if (route.delayMs !== undefined) await sleep(route.delayMs)
+            return route
+          },
+        }
       }
       return undefined
     },
@@ -944,9 +951,65 @@ describe('ProjectMcpRuntime', () => {
     const ctx = scopes.doubleOf(agent)
     expect(ctx?.restrictions).toEqual([{ deny: ['android_boot'] }])
 
+    // The answer arrives before the step's assembly, not during it: the mask
+    // is lifted on the same call that learns the route, so the step never
+    // carries a family the next step would drop.
     await scope.step(agent, { provider: 'litellm', model: 'deepseek/deepseek-v4-flash' })
-    await sleep(1)
     expect(ctx?.restrictions).toEqual([])
+  })
+
+  it('decides the mask before the step that assembles, on a route without tool updates', async () => {
+    const project = makeProject({ alpha: { command: 'npx' } })
+    const globalTools = ['android_boot'].map(foreignTool)
+    // A late answer: an unawaited probe would land after the step's assembly,
+    // which is exactly the update the mask must not let through.
+    const { runtime, scopes } = harness([], { hiddenTools: ['android_*'] }, [], { delayMs: 20 }, globalTools)
+    const { agent } = fakeAgent('session-1', project.session)
+    bindScopeParent(agent, { agentPreset: 'standard' })
+    const scope = new FakeScope([agent])
+    runtime.attach(scope)
+    await runtime.syncNow()
+    const ctx = scopes.doubleOf(agent)
+    // Mounted before any step, the route is still unknown and the family is
+    // masked — the shipped degradation.
+    expect(ctx?.restrictions).toEqual([{ deny: ['android_boot'] }])
+
+    // The continuation *is* the step's assembly: whatever the mask says there
+    // is what the request carries, so the route answer has to be in first. A
+    // mask lifted after that point would turn into a "tools appeared" update
+    // the model never asked for.
+    const atAssembly: unknown[] = []
+    await scope.dispatch(
+      'agent/pre-step',
+      { agent, modelSelection: { provider: 'litellm', model: 'deepseek/deepseek-v4-flash' } },
+      async () => {
+        atAssembly.push(ctx?.restrictions)
+      },
+    )
+    expect(atAssembly).toEqual([[]])
+  })
+
+  it('keeps the mask through the first step when the route declares tool updates', async () => {
+    const project = makeProject({ alpha: { command: 'npx' } })
+    const globalTools = ['android_boot'].map(foreignTool)
+    const { runtime, scopes } = harness(
+      [],
+      { hiddenTools: ['android_*'] },
+      [],
+      { toolUpdate: 'in-history' },
+      globalTools,
+    )
+    const { agent } = fakeAgent('session-1', project.session)
+    bindScopeParent(agent, { agentPreset: 'standard' })
+    const scope = new FakeScope([agent])
+    runtime.attach(scope)
+    await runtime.syncNow()
+    const ctx = scopes.doubleOf(agent)
+
+    await scope.step(agent, { provider: 'litellm', model: 'deepseek/deepseek-v4-flash' })
+    // The route can declare a tool later, so hiding one is honest — and the
+    // mask is the same before and after the answer.
+    expect(ctx?.restrictions).toEqual([{ deny: ['android_boot'] }])
   })
 
   it('keeps a bridged session level with the project across repeated syncs, set and order intact', async () => {

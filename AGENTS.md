@@ -36,6 +36,23 @@ Write placeholders instead — `<workspace>` for this repo, `$DSH_HOME` for the 
 
 Sanitize before committing rather than after: scan the staged diff for these shapes, and treat docs, handoffs and mockups as the usual offenders. If an identifier already reached history, say so plainly and fix it before doing anything else — for local, unpushed history a rewrite is the only real remedy.
 
+## Model routes — `toolUpdate` belongs to the pi-ai catalog
+
+`hiddenTools` masks only on a route whose `LlmResolvedModelInfo.toolUpdate` exists (F-72), and on a
+pi-ai route that flag is **not** configuration. `supportsMidConvoSystemMessages`,
+`supportsMidConvoToolAdditions` and `supportsMidConvoToolChanges` are `"withhold"` in pi-ai's
+`COMPAT_GATES` for every wire protocol: the installed catalog sets them for the vendors that need
+them, a hand-declared route (a `providers:` entry with its own `baseURL` / `api`, such as a gateway
+id) may not, and the profile is refused with *"… is not configurable here … name that provider as
+the route instead"*.
+
+Do not add those keys to `cordis.patch.yml`. The refusal is not a plugin diagnostic: the provider
+fails to register, so **every turn on that route fails** until the keys are removed (the session
+falls back to another route), while the plugin itself keeps loading. A route that must mask is a
+catalog provider or the direct adapter — `dsh-llm-deepseek` declares `toolUpdate`; a hand-declared
+gateway keeps its tools visible, and the mask stays deterministic there by waiting for the route
+answer before the step's assembly instead of hiding for one step and lifting it on the next.
+
 ## Development loop — e2e first, build and pack second
 
 **Always test end-to-end before building, packing or installing. A green `pnpm check` is not evidence that the plugin boots.**

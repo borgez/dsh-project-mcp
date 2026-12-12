@@ -2631,10 +2631,19 @@ export class ProjectMcpRuntime {
         state.step += 1
         if (!this.disposed) {
           this.touch(state, { activate: true })
-          // Route capability is asked for off this path: it is network-shaped on
-          // some adapters, and a project MCP server is never a reason to hold up
-          // an agent step.
-          void this.resolveRoute(state, event.modelSelection)
+          // Route capability is usually asked for off this path: it is
+          // network-shaped on some adapters, and a project MCP server is never a
+          // reason to hold up an agent step. A `hiddenTools` mask is the one
+          // answer that cannot wait: hiding on a route that turns out to have no
+          // tool updates leaves the mask standing for one step and lifts it on
+          // the next, which reads — in the transcript and to the model — as
+          // tools appearing that nobody asked for. The probe is one call per
+          // route and only while the setting is configured.
+          if ((this.config.hiddenTools ?? []).length > 0) {
+            await this.resolveRoute(state, event.modelSelection)
+          } else {
+            void this.resolveRoute(state, event.modelSelection)
+          }
           await this.awaitActivation(state)
         }
       }
@@ -3626,6 +3635,7 @@ export class ProjectMcpRuntime {
           state.activation = next
         },
         available: () => this.activationCandidates(state),
+        autoAvailable: () => this.mountedCandidates(state),
         visible: () => this.visibleSchemas(state),
         foreign: () => this.foreignNamesOf(state),
         // The policy is read at every assembly rather than captured here, so a
@@ -3725,14 +3735,26 @@ export class ProjectMcpRuntime {
    * never parsed blindly — the runtime's own mount records decide.
    */
   private activationCandidates(state: AgentState): ToolSchemaLike[] {
-    const servers = this.runtimeNamesOf(state)
-    const mounted = servers.size === 0
-      ? []
-      : this.mountedSchemas(state).filter((schema) => matchServer(schema.name, servers) !== undefined)
     // A masked host tool is part of the catalogue this session ranks and
     // searches: masking it from the request without keeping it discoverable
     // would make the setting a deletion.
-    return [...mounted, ...this.hiddenCatalog(state)]
+    return [...this.mountedCandidates(state), ...this.hiddenCatalog(state)]
+  }
+
+  /**
+   * The mounted half of {@link activationCandidates}: the project's own tools,
+   * without the masked host catalogue.
+   *
+   * This is what the context-driven tier may offer by itself. An offer presents
+   * the name, which lifts its mask, so a tier ranking the masked catalogue would
+   * flash the family in and out of the request every step — the transcript's
+   * `Tool added: …` / `Tool removed: …`. Discovery of a masked name stays the
+   * explicit `mcp_search_tools` call, which is the one way back in.
+   */
+  private mountedCandidates(state: AgentState): ToolSchemaLike[] {
+    const servers = this.runtimeNamesOf(state)
+    if (servers.size === 0) return []
+    return this.mountedSchemas(state).filter((schema) => matchServer(schema.name, servers) !== undefined)
   }
 
   /**

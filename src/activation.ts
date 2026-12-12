@@ -1270,6 +1270,19 @@ export interface ActivationWiringOptions {
   /** Live schemas of the tools this plugin mounted for the session. */
   readonly available: () => readonly ToolSchemaLike[]
   /**
+   * The subset of {@link available} the context-driven tier may offer on its
+   * own; absent means `available` is that subset.
+   *
+   * The whole catalogue is the discovery surface — a masked family stays
+   * searchable — but an offer *presents* the name, which lifts its mask. So a
+   * tier ranking the masked catalogue rewrites the request on the next step in
+   * both directions: the offer leaves the mask (`Tool added: …`), and the mask
+   * comes back when the sticky window clears (`Tool removed: …`). Ranking only
+   * what the request already carries keeps the tier budget-serving and the
+   * mask constant.
+   */
+  readonly autoAvailable?: () => readonly ToolSchemaLike[]
+  /**
    * Every MCP schema the session sees — the profile plane, this plugin's own
    * mounts, and any F-19 forwarders — beyond {@link available}. The deferral
    * budget and the discovery tool count this whole surface, while the
@@ -1434,7 +1447,7 @@ export function installActivation(options: ActivationWiringOptions): () => void 
     const next = advanceAutoOffer(
       tracker.state,
       { userText: tracker.userText, recentCalls: calls },
-      options.available(),
+      options.autoAvailable?.() ?? options.available(),
       {
         ...(options.autoLimit === undefined ? {} : { limit: options.autoLimit }),
         ...(options.autoStickySteps === undefined ? {} : { stickySteps: options.autoStickySteps }),

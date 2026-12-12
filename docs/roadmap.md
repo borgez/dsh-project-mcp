@@ -187,7 +187,10 @@ Done as one arc (F-46 … F-49), each with a registry row in `docs/features.md`:
   not the rescan, not the bridge, not the base loop, and not a client on its own: the remaining
   differences are the desktop host's own services and a **live session with a turn in flight**, and
   the earlier "idle host" label was wrong — those windows were taken while this agent's session was
-  working. The earlier non-discriminating arms stay recorded as such: unmounting the only MCP server
+  working. A 90-window run taken while the session had a turn open but **no model traffic** at all
+  (the only work was a background sampler) still averaged 42%, first half 45% / second half 38% — so
+  streaming inference is not the driver either, and what is left is the session itself (or the desktop
+  host's own services) rather than anything this plugin schedules. The earlier non-discriminating arms stay recorded as such: unmounting the only MCP server
   in `error` proved nothing (an errored server forwards no names, so both arms were the empty-set
   case), and `#schedule`'s `setTimeout(run, 0)` after an overrun of `MAX_SYNC_PASSES` — the plugin's
   one unbounded re-arm — now backs off from 1 ms to `MAX_YIELD_DELAY_MS` and is unreachable from an

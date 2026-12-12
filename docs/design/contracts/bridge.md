@@ -129,7 +129,9 @@ re-entry it causes:
   absorbed by it, and a burst that arrives between passes costs **one** queued pass however many
   events it carries (`ForwardBatch.note`). The queued pass runs on the microtask queue, off the
   stack of whoever registered a tool; every read path still brings the batch level synchronously
-  (§3, trigger 3), so no reader waits for the queue. A forwarder left momentarily stale is safe by
+  (§3, trigger 3), so no reader waits for the queue — and the projection that read makes is kept per
+  registry revision (F-75, `catalogOf`), so two reads between two `tools/change` events share the one
+  deep clone the collector produced. A forwarder left momentarily stale is safe by
   construction: it resolves the project entry at **call** time and fails closed when there is none.
 - **The synchronous pass is bounded.** One `sync` runs at most `MAX_SYNC_PASSES` rounds; a registry
   that keeps moving under the batch has the remainder handed to the **timer** queue, so no state

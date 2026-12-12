@@ -174,27 +174,34 @@ Done as one arc (F-46 … F-49), each with a registry row in `docs/features.md`:
   user's session" class. The price: `dsh plugin add link:` for the profile would have to be repeated
   in that home.
 
-- **An idle DSH host caught in `RunTimers` bursts — a mechanism, not an owner (re-measured
-  2026-12-12).** On a live desktop host (`sample <pid>`, the Electron-main that serves the GUI) 45% of
-  the main thread's samples land inside `node::Environment::RunTimers` on average, with 0–100% per
-  1-second window and 19 of 40 windows above 50%, no agent step running. The burn is therefore bursty,
-  not a steady rate: one 20–25-second CPU-seconds figure compares nothing, and the earlier "every
-  sample" reading was one hot 2-second window — `sample` writes the same total under every thread
-  root, so `1 528/1 528` is a share of the main thread's samples, not a busy signal. There is no
-  periodicity (autocorrelation of the per-second share at 5/10/15/20 s ≈ 0), which rules out the
-  plugin's only self-arming host timer, `rescanIntervalMs` (10 s, `src/runtime.ts`).
-  `#schedule`'s `setTimeout(run, 0)` after an overrun of `MAX_SYNC_PASSES` (`src/bridge.ts`, guarded
-  by `sameNames`) was the plugin's one unbounded re-arm — the timer queue is not a budget — and it now
-  backs off from 1 ms to `MAX_YIELD_DELAY_MS`, so a registry that never settles cannot own the loop
-  either. An idle one was unreachable in any case: pass 1 always re-marks itself `#again` through its
-  own registrations' `tools/change`, pass 2 short-circuits, so ≥4 genuine set changes inside one
-  `sync` are needed to reach the timer arm. The old "unmounting the server in `error` changed nothing
-  (61% against 68%)" arm is non-discriminating either way — an errored server forwarded no names, so
-  both arms were already the empty-set case. Nothing in the profile points here: JS frames are JIT
-  (`unknown binary`), so `RunTimers` names the mechanism (0 ms timer callbacks in the host's main
-  thread), not the caller. Next step for the cause, unchanged by the back-off: the same 40-window
-  series with this plugin disabled (a desktop restart), plus sync pass counts — `project-mcp: sync
-  scheduled (…)` reaches the host log at debug, while the tab's ring keeps plugin events only.
+- **`RunTimers` on the desktop host: this plugin is out, a live session is what is left (measured
+  2026-12-12).** A desktop Electron-main sampled with `sample <pid>` spends a bursty share of its
+  main-thread samples inside `node::Environment::RunTimers` — 0–100% per 1-second window, 19 of 40
+  windows above 50% in one run, 26 of 30 in another (mean 45%, then 79%), 20% over 16 windows hours
+  later — with no periodicity (autocorrelation of the per-second share at 5/10/15/20 s ≈ 0, which rules
+  out the plugin's only self-arming timer, `rescanIntervalMs` at 10 s) and no plugin frame in the
+  profile (JS is JIT, `unknown binary`). The controlled comparison says it does not need this plugin:
+  a headless `dsh --profile test --no-open` from the same checkout (plugin linked, same build) spent
+  **0 of 8** windows in `RunTimers` with no client attached, and **0 of 14** while a GUI client was
+  attached and booting (`pnpm e2e --url`, PASS) — every window sat in `uv__io_poll`. So the burn is
+  not the rescan, not the bridge, not the base loop, and not a client on its own: the remaining
+  differences are the desktop host's own services and a **live session with a turn in flight**, and
+  the earlier "idle host" label was wrong — those windows were taken while this agent's session was
+  working. The earlier non-discriminating arms stay recorded as such: unmounting the only MCP server
+  in `error` proved nothing (an errored server forwards no names, so both arms were the empty-set
+  case), and `#schedule`'s `setTimeout(run, 0)` after an overrun of `MAX_SYNC_PASSES` — the plugin's
+  one unbounded re-arm — now backs off from 1 ms to `MAX_YIELD_DELAY_MS` and is unreachable from an
+  idle set anyway (`sameNames` short-circuits the second round). Next step, not a plugin-disable
+  rerun: sample a **live session with no turn in flight**, or the desktop main process through its
+  inspector, and attribute the timer callbacks there.
+- **The read path re-projects the project's catalog on every read.** `mountedSchemas` →
+  `syncBridge` → the `#syncOnce` probe calls `ctx.tools.schemas(project)`, which the registry
+  answers by deep-cloning every visible definition's schema — so one step assembly, one `GET tool`
+  and one mask assembly each pay a full projection of the project's catalog, and F-63's storm
+  profile put 52% of its samples in that collector. A revision-keyed cache of the projection per
+  mount home is the plugin-side stopgap (the pattern `foreignCache` already uses for the host
+  plane); the real fix is the cheap name read that the registry's own `idea` row asks for.
+
 - The memory attribution of the same host — agents never disposed after a session is opened, the
   whole `session_projcache` domain held in RAM, an unbounded transcript DOM in the client — is a
   harness-side finding and is not repeated here; nothing in this plugin owns it.

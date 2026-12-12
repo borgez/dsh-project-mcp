@@ -134,7 +134,10 @@ re-entry it causes:
 - **The synchronous pass is bounded.** One `sync` runs at most `MAX_SYNC_PASSES` rounds; a registry
   that keeps moving under the batch has the remainder handed to the **timer** queue, so no state
   of the registry can hold the caller's frame — or a chain of microtasks, which would starve timers
-  and I/O just as effectively.
+  and I/O just as effectively. The hand-off is **one round per chain**: the delay doubles from 1 ms
+  up to `MAX_YIELD_DELAY_MS`, so a registry that never settles keeps converging at a cost that stops
+  growing instead of re-arming a zero-delay timer as fast as it runs. A pass that finds the set
+  settled clears the delay, and the next overflow starts a fresh chain.
 
 - **A deferred subset is part of the set.** Since DSH 0.2.2 the request's declared schemas are
   provider-owned (`systemPrompt.tools()`, attached after the `system-prompt/assemble` waterfall),
@@ -191,7 +194,8 @@ definition's fields, including `finalizeContent` — verified on a structural do
 `dsh-mcp-client` definition and on its behaviour (a saved MCP picture reaches the result through
 the forwarder). The re-entry work itself is pinned too: a burst of announcements costs one pass
 and one probe per batch, not one per event; the work is not on the emitter's stack at all; a pass
-that keeps finding a new set stops at `MAX_SYNC_PASSES` and finishes off the stack; a scheduled
+that keeps finding a new set stops at `MAX_SYNC_PASSES`, finishes off the stack, and backs the chain
+off to `MAX_YIELD_DELAY_MS` instead of re-arming at zero delay; a scheduled
 pass's failure reaches `onError` instead of the emitter; and a `drop` inside a pass keeps the
 owning frame's guard (`tests/bridge.spec.ts`, with the storm shape in
 `tests/bridge-storm.spec.ts`).

@@ -381,6 +381,17 @@ export interface ForwardBatchOptions {
 export const MAX_SYNC_PASSES = 4
 
 /**
+ * The ceiling of the overflow chain's back-off, in milliseconds.
+ *
+ * A pass that overran {@link MAX_SYNC_PASSES} re-arms on the timer queue, and
+ * left at zero delay that chain costs the event loop as much as the microtask
+ * chain it replaced: it re-arms as fast as it runs. So one round of timers is
+ * all the hand-off is for — the delay doubles from 1 ms per round up to this,
+ * and the chain settles (and starts over) the moment the set does.
+ */
+export const MAX_YIELD_DELAY_MS = 100
+
+/**
  * One session's live forwarding batch, kept level with the project's live tools.
  *
  * The registry announces every registration by emitting `tools/change`
@@ -432,6 +443,8 @@ export class ForwardBatch {
   #again = false
   /** Whether a scheduled pass is already waiting for a burst of changes. */
   #queued = false
+  /** Delay the overflow chain is on; `0` outside a chain. See {@link #schedule}. */
+  #yieldDelayMs = 0
 
   constructor(private readonly options: ForwardBatchOptions) {}
 
@@ -468,10 +481,17 @@ export class ForwardBatch {
       for (let pass = 0; pass < MAX_SYNC_PASSES; pass += 1) {
         this.#again = false
         this.#syncOnce()
-        if (!this.#again) return
+        if (!this.#again) {
+          // The set settled: the next overflow starts a fresh chain rather than
+          // inheriting this one's delay.
+          this.#yieldDelayMs = 0
+          return
+        }
       }
       // Still moving after a full round: hand the rest to the queue. A registry
-      // that keeps changing under the batch must not hold the caller's frame.
+      // that keeps changing under the batch must not hold the caller's frame —
+      // and one that never settles must not own the timer queue either: the
+      // hand-off backs off, see #schedule.
       this.#schedule(true)
     } finally {
       this.#building = false
@@ -526,6 +546,7 @@ export class ForwardBatch {
       this.#building = building
       this.#again = false
       this.#queued = false
+      this.#yieldDelayMs = 0
     }
   }
 
@@ -533,7 +554,11 @@ export class ForwardBatch {
    * Queue the one deferred pass a burst of changes needs.
    * @param yielding - run it on the timer queue rather than the microtask queue.
    * A pass that overran {@link MAX_SYNC_PASSES} asks for this: a chain of
-   * microtasks still starves timers and I/O, a round of timers does not.
+   * microtasks still starves timers and I/O, a round of timers does not. One
+   * round, though — a registry that never settles would still re-arm as fast as
+   * it runs, so the delay doubles per round up to {@link MAX_YIELD_DELAY_MS}.
+   * The set is stale for at most that long, and the pass that finds it settled
+   * clears the delay; every read path syncs synchronously in the meantime.
    */
   #schedule(yielding: boolean): void {
     if (this.#queued) return
@@ -547,8 +572,10 @@ export class ForwardBatch {
         this.options.onError?.(error)
       }
     }
-    if (yielding) setTimeout(run, 0)
-    else queueMicrotask(run)
+    if (yielding) {
+      this.#yieldDelayMs = Math.min(MAX_YIELD_DELAY_MS, Math.max(1, this.#yieldDelayMs * 2))
+      setTimeout(run, this.#yieldDelayMs)
+    } else queueMicrotask(run)
   }
 
   /** One pass: read the project's set, then replace the batch when it moved. */

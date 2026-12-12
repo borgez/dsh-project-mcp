@@ -174,6 +174,31 @@ Done as one arc (F-46 … F-49), each with a registry row in `docs/features.md`:
   user's session" class. The price: `dsh plugin add link:` for the profile would have to be repeated
   in that home.
 
+- **An idle DSH host caught in `RunTimers` bursts — a mechanism, not an owner (re-measured
+  2026-12-12).** On a live desktop host (`sample <pid>`, the Electron-main that serves the GUI) 45% of
+  the main thread's samples land inside `node::Environment::RunTimers` on average, with 0–100% per
+  1-second window and 19 of 40 windows above 50%, no agent step running. The burn is therefore bursty,
+  not a steady rate: one 20–25-second CPU-seconds figure compares nothing, and the earlier "every
+  sample" reading was one hot 2-second window — `sample` writes the same total under every thread
+  root, so `1 528/1 528` is a share of the main thread's samples, not a busy signal. There is no
+  periodicity (autocorrelation of the per-second share at 5/10/15/20 s ≈ 0), which rules out the
+  plugin's only self-arming host timer, `rescanIntervalMs` (10 s, `src/runtime.ts`).
+  `#schedule`'s `setTimeout(run, 0)` after an overrun of `MAX_SYNC_PASSES` (`src/bridge.ts`, guarded
+  by `sameNames`) was the plugin's one unbounded re-arm — the timer queue is not a budget — and it now
+  backs off from 1 ms to `MAX_YIELD_DELAY_MS`, so a registry that never settles cannot own the loop
+  either. An idle one was unreachable in any case: pass 1 always re-marks itself `#again` through its
+  own registrations' `tools/change`, pass 2 short-circuits, so ≥4 genuine set changes inside one
+  `sync` are needed to reach the timer arm. The old "unmounting the server in `error` changed nothing
+  (61% against 68%)" arm is non-discriminating either way — an errored server forwarded no names, so
+  both arms were already the empty-set case. Nothing in the profile points here: JS frames are JIT
+  (`unknown binary`), so `RunTimers` names the mechanism (0 ms timer callbacks in the host's main
+  thread), not the caller. Next step for the cause, unchanged by the back-off: the same 40-window
+  series with this plugin disabled (a desktop restart), plus sync pass counts — `project-mcp: sync
+  scheduled (…)` reaches the host log at debug, while the tab's ring keeps plugin events only.
+- The memory attribution of the same host — agents never disposed after a session is opened, the
+  whole `session_projcache` domain held in RAM, an unbounded transcript DOM in the client — is a
+  harness-side finding and is not repeated here; nothing in this plugin owns it.
+
 ## Current metrics
 
 Volatile numbers are not kept here — they rot. The commands that produce the current values:

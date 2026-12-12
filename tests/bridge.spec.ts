@@ -29,10 +29,11 @@
 import { Context, Service } from '@deepseek-ai/cordis'
 import { NamedEntries, ScopedLayers, bindScopeParent, createScope, scopeChainOf } from '@deepseek-ai/dsh-scope'
 import type { Scope, ScopeKey } from '@deepseek-ai/dsh-scope'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   ForwardBatch,
   MAX_SYNC_PASSES,
+  MAX_YIELD_DELAY_MS,
   forwardProjectTools,
   projectToolNames,
   type BridgeContextLike,
@@ -825,6 +826,46 @@ describe('F-19 spike: forwarding into a session layer', () => {
       setTimeout(() => resolve(), 5)
     })
     expect(registered).toHaveLength(MAX_SYNC_PASSES + 1)
+  })
+
+  it('backs a chain that never settles off the zero-delay timer queue', () => {
+    vi.useFakeTimers()
+    try {
+      let probes = 0
+      let batch!: ForwardBatch
+      batch = new ForwardBatch({
+        // A set that never settles: every probe finds a new name.
+        names: () => [`mcp__alpha__t${(probes += 1)}`],
+        register: () => {
+          batch.note()
+          return () => undefined
+        },
+      })
+      // One chain round per MAX_SYNC_PASSES probes, however many rounds run.
+      const rounds = (): number => probes / MAX_SYNC_PASSES
+
+      batch.sync()
+      expect(rounds()).toBe(1)
+
+      // The hand-off is a timer, and the chain doubles from there: the round the
+      // 1 ms delay bought, nothing at 2 ms, then the round the 2 ms delay bought.
+      vi.advanceTimersByTime(1)
+      expect(rounds()).toBe(2)
+      vi.advanceTimersByTime(1)
+      expect(rounds()).toBe(2)
+      vi.advanceTimersByTime(1)
+      expect(rounds()).toBe(3)
+
+      // A second of a set that never settles costs a dozen rounds, not a
+      // thousand: the back-off caps at MAX_YIELD_DELAY_MS. The chain is bounded,
+      // and still converging rather than abandoned.
+      vi.advanceTimersByTime(1_000)
+      expect(rounds()).toBeLessThan(20)
+      expect(rounds()).toBeGreaterThan(10)
+      expect(MAX_YIELD_DELAY_MS).toBeLessThan(1_000)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('keeps the pass guard when a drop runs inside the pass', async () => {

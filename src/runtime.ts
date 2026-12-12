@@ -2156,9 +2156,15 @@ export class ProjectMcpRuntime {
    *
    * The drop is per project: one failed instance is shared by every session of
    * its project, so retrying it must not try to unmount it once per session.
+   *
+   * A `server` narrows that drop to one declaration, which is what a row's own
+   * `Retry` sends: pressing it must not restart the project's other failed
+   * mounts. A mount that is no longer in `error` is left alone either way — the
+   * press asked for a restart of a failure, and a recovered server is not one.
    * @param projectRoot - restricts the drop and the pass to one project.
+   * @param server - restricts the drop to this declared `serverName`.
    */
-  async retry(projectRoot?: string): Promise<void> {
+  async retry(projectRoot?: string, server?: string): Promise<void> {
     // Every instance a session renders lives in its project's shared home — one
     // home per project, bridged or joined — so the project records are the whole
     // list of homes a retry has to walk.
@@ -2168,6 +2174,7 @@ export class ProjectMcpRuntime {
       let dropped = false
       for (const [name, mount] of [...home.mounts]) {
         if (mount.status !== 'error') continue
+        if (server !== undefined && name !== server) continue
         await this.unmount(home, name, { code: 'unmount.reason.operatorRetry', text: 'an operator retry replaces it' })
         dropped = true
       }

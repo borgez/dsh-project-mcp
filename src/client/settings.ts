@@ -147,6 +147,7 @@ export const EN = {
   rowActionsHint: 'Open this entry in the editor',
   retry: 'Retry',
   retryHint: 'Retry this project’s failed mounts now',
+  retryServerHint: 'Reconnect this server now',
   showJson: 'Show JSON',
   hideJson: 'Hide JSON',
   jsonPreview: 'snapshot JSON',
@@ -2235,8 +2236,9 @@ export interface SettingsPageProps extends Omit<EditorProps, 'project' | 'row'> 
   /** Selected server name; opens the split editor. */
   selectedServer: string | undefined
   onSync: () => void
-  /** Retry every failed mount of the selected project. */
-  onRetry: () => void
+  /** Retry one failed mount: the row's own server, or every failed mount of
+   * the selected project when the press names none. */
+  onRetry: (server?: string) => void
   /** `true` while the table view also shows the snapshot's own JSON. */
   json: boolean
   onJson: (next: boolean) => void
@@ -2367,10 +2369,10 @@ export function SettingsTab(props: SettingsTabProps): ReactNode {
       operatorBody(selectedProject(snapshot, selectedRoot)?.projectRoot, true),
     )
   }, [snapshot, selectedRoot, run])
-  const retry = useCallback((): void => {
+  const retry = useCallback((server?: string): void => {
     void run(
       ROUTE_ACTIONS.retry,
-      operatorBody(selectedProject(snapshot, selectedRoot)?.projectRoot, true),
+      operatorBody(selectedProject(snapshot, selectedRoot)?.projectRoot, true, server),
     )
   }, [snapshot, selectedRoot, run])
   const [json, setJson] = useState(false)
@@ -2843,8 +2845,11 @@ export function ServerTable(props: {
   project: ProjectSnapshot
   selectedServer?: string | undefined
   onSelectServer: (name: string | undefined) => void
-  /** Retry the project's failed mounts; absent while nothing can be written. */
-  onRetry?: (() => void) | undefined
+  /**
+   * Retry one failed mount: the row's own server, or every failed mount of the
+   * project when the press names none; absent while nothing can be written.
+   */
+  onRetry?: ((server?: string) => void) | undefined
   /** `true` while a host action is in flight, so the row buttons stay still. */
   busy?: boolean | undefined
   t: Translate
@@ -2927,7 +2932,7 @@ function rowAction(
   row: ServerRow,
   props: {
     onSelectServer: (name: string | undefined) => void
-    onRetry?: (() => void) | undefined
+    onRetry?: ((server?: string) => void) | undefined
     busy?: boolean | undefined
   },
   t: Translate,
@@ -2937,9 +2942,9 @@ function rowAction(
       'button',
       {
         style: STYLE.button,
-        title: t('retryHint'),
+        title: t('retryServerHint'),
         disabled: props.busy === true,
-        onClick: props.onRetry,
+        onClick: () => props.onRetry?.(row.name),
       },
       t('retry'),
     )

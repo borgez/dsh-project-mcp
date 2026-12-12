@@ -214,6 +214,7 @@ export const zh: Record<UiKey, string> = {
   noProjectLabel: '无项目',
   retry: '重试',
   retryHint: '立即重试此项目失败的挂载',
+  retryServerHint: '立即重连此服务器',
   sessionsSection: '会话',
   // The `sessions` section is the project's *disagreement* view: its chip counts
   // the sessions whose own reading differs from the merged rows, not the
@@ -637,6 +638,7 @@ export const ru: Record<UiKey, string> = {
   noProjectLabel: 'нет проекта',
   retry: 'Повторить',
   retryHint: 'Повторить неудачные монтирования проекта сейчас',
+  retryServerHint: 'Переподключить этот сервер сейчас',
   sessionsSection: 'сессии',
   // The `sessions` section is the project's *disagreement* view.
   differsOne: '1 расходится',

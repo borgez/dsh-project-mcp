@@ -958,18 +958,20 @@ describe('ServersBlock', () => {
   })
 
   it('offers the project’s Retry on a failing row, and on that row only', () => {
-    const retried: string[] = []
-    const tree = resolve(ServersBlock({ rows, t, onRetry: () => retried.push('retry'), busy: false }))
+    const retried: (string | undefined)[] = []
+    const tree = resolve(ServersBlock({ rows, t, onRetry: (server) => retried.push(server), busy: false }))
     const retry = button(tree, t('retry'))
 
     // One action, on the one failing row: the active, connecting and disabled
     // rows are readings, not jobs, and a `Retry` beside them would promise a
     // restart for a server that is already doing what it should.
     expect(elements(tree).filter((element) => element.type === 'button')).toHaveLength(1)
-    expect(retry?.props.title).toBe(t('retryHint'))
+    expect(retry?.props.title).toBe(t('retryServerHint'))
     expect(retry?.props.disabled).toBe(false)
+    // The press names its own row's server, so the host reconnects that mount
+    // and not every failed one in the project.
     ;(retry?.props.onClick as () => void)()
-    expect(retried).toEqual(['retry'])
+    expect(retried).toEqual(['yandex-wiki'])
   })
 
   it('keeps the row button still while a host action is in flight', () => {

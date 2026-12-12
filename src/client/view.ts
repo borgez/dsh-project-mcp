@@ -209,6 +209,7 @@ export const en = {
   noProjectLabel: 'no project',
   retry: 'Retry',
   retryHint: 'Retry this project’s failed mounts now',
+  retryServerHint: 'Reconnect this server now',
   sessionsSection: 'sessions',
   // The `sessions` section is the project's *disagreement* view: its chip counts
   // the sessions whose own reading differs from the merged rows, not the
@@ -1643,9 +1644,12 @@ export function ProjectMcpPanel(props: {
   // Both operator actions are scoped to the project this tab shows: the panel
   // answers with that project's slice, and the host never starts a server for
   // another project because a row here was retried. Without a project there is
-  // nothing to scope, so the request stays the global one it always was.
+  // nothing to scope, so the request stays the global one it always was. A row's
+  // own button names its server, so it restarts that one mount and leaves the
+  // project's other failed mounts alone.
   const retry = useCallback(
-    (): void => void run(ROUTE_ACTIONS.retry, operatorBody(project?.projectRoot)),
+    (server?: string): void =>
+      void run(ROUTE_ACTIONS.retry, operatorBody(project?.projectRoot, false, server)),
     [project, run],
   )
   const sync = useCallback(
@@ -1779,7 +1783,7 @@ export interface TabBodyProps {
    * written. The host route is project-scoped, so a row's own `Retry` sends the
    * request the errors block's button sends.
    */
-  onRetry?: (() => void) | undefined
+  onRetry?: ((server?: string) => void) | undefined
   onRelease: (sessionId: string) => void
   /** Events of this tab's own session, at the moment the snapshot was taken. */
   sessionLogCount?: number
@@ -1907,7 +1911,7 @@ export function tabBody(props: TabBodyProps): ReactNode {
                       style: STYLE.button,
                       title: t('retryHint'),
                       disabled: props.busy,
-                      onClick: props.onRetry,
+                      onClick: () => props.onRetry?.(),
                     },
                     t('retryFailed'),
                   ),
@@ -3042,7 +3046,7 @@ export function ServersBlock(props: {
    * The project's retry, handed down to the failing rows so a broken server can
    * be pressed where it shows instead of behind the errors disclosure (F-55).
    */
-  onRetry?: (() => void) | undefined
+  onRetry?: ((server?: string) => void) | undefined
   /** `true` while a host action is in flight; the row button goes still with it. */
   busy?: boolean | undefined
 }): ReactNode {
@@ -3094,7 +3098,7 @@ export function ServersBlock(props: {
           ? null
           : h('span', { style: STYLE.tag }, shortTransport(row.transport)),
         retry === undefined ? null : h('span', { style: { flex: 1 } }),
-        retryButton(t, retry, props.busy),
+        retryButton(t, retry, props.busy, row.name),
       )
     }),
   )
@@ -3735,7 +3739,7 @@ export function IssueView(props: {
   project: ProjectSnapshot
   groups: StatusGroup[]
   /** Retry the project's failed mounts; absent while nothing can be written. */
-  onRetry?: (() => void) | undefined
+  onRetry?: ((server?: string) => void) | undefined
   /** `true` while a host action is in flight, so the row buttons stay still. */
   busy?: boolean | undefined
   /** Translate seat; falls back to this module's English copy without one. */
@@ -4212,7 +4216,7 @@ export function ProjectBlock(props: {
   /** Called with the id of the session whose servers should be released. */
   onRelease: (sessionId: string) => void
   /** Retry the project's failed mounts; absent while nothing can be written. */
-  onRetry?: (() => void) | undefined
+  onRetry?: ((server?: string) => void) | undefined
   /**
    * `false` when the surface above already names the project and carries its
    * `this session` chip — the sidebar tab's own header does. Defaults to `true`.
@@ -4637,7 +4641,7 @@ export function shortTransport(transport: string): string {
 /** Everything one server row needs beyond the row itself. */
 export interface ServerRowOptions {
   /** Retry the project's failed mounts; absent while nothing can be written. */
-  onRetry?: (() => void) | undefined
+  onRetry?: ((server?: string) => void) | undefined
   /** `true` while a host action is in flight, so the row's button stays still. */
   busy?: boolean | undefined
   /**
@@ -4734,21 +4738,23 @@ export function callsLabel(calls: ToolCalls | undefined, t: Translate = translat
  *
  * Two surfaces draw a server row — the errors disclosure's {@link serverRow} and
  * the tab's own {@link ServersBlock} — and both offer the same action: the host
- * route drops this project's failed mounts and re-mounts them. The button is
- * built here once, so its label, its hint and the `disabled` flag that keeps
- * every press still while one host action is in flight cannot drift apart
- * between them. A surface that hands no action down gets no button at all,
- * which is what makes a read-only panel read-only instead of drawing a dead
- * press.
+ * route drops this row's failed mount and re-mounts it. The button is built here
+ * once, so its label, its hint and the `disabled` flag that keeps every press
+ * still while one host action is in flight cannot drift apart between them. A
+ * surface that hands no action down gets no button at all, which is what makes a
+ * read-only panel read-only instead of drawing a dead press.
  * @param t - translate seat.
- * @param onRetry - the project's retry, or undefined where nothing can be written.
+ * @param onRetry - the host's retry, or undefined where nothing can be written.
  * @param busy - `true` while a host action is in flight.
+ * @param server - the row's declared name, sent with the press so only this
+ * server is dropped and mounted again.
  * @returns the button, or `null` where there is no action to press.
  */
 function retryButton(
   t: Translate,
-  onRetry: (() => void) | undefined,
+  onRetry: ((server?: string) => void) | undefined,
   busy: boolean | undefined,
+  server: string,
 ): ReactNode {
   return onRetry === undefined
     ? null
@@ -4756,9 +4762,9 @@ function retryButton(
         'button',
         {
           style: STYLE.button,
-          title: t('retryHint'),
+          title: t('retryServerHint'),
           disabled: busy === true,
-          onClick: onRetry,
+          onClick: () => onRetry(server),
         },
         t('retry'),
       )
@@ -4772,9 +4778,9 @@ function retryButton(
  * row reads at a glance and still explains itself on hover. The transport and
  * the quiet states (`idle`, `disabled`) are chips, and the quiet rows are dimmed
  * rather than recoloured. A row the host reported a failure for carries its own
- * `Retry` — the host route is project-scoped, so it sends exactly the request
- * the toolbar's button sends — and its detail in a banner underneath, with the
- * coloured left rule the mockup uses for a failure.
+ * `Retry` — the press names this row's server, so it restarts that mount and not
+ * the project's other failed ones — and its detail in a banner underneath, with
+ * the coloured left rule the mockup uses for a failure.
  * @param row - the server row.
  * @param keyPrefix - prefix for the two element keys of this row.
  * @param options - the row action and the translate seat.
@@ -4814,7 +4820,7 @@ export function serverRow(
       quiet ? h('span', { style: { ...STYLE.tag, ...STYLE.tagQuiet } }, t(STATUS_KEYS[row.status])) : null,
       idle === undefined ? null : h('span', { style: STYLE.dim }, idle),
       h('span', { style: { flex: 1 } }),
-      retryButton(t, row.status === 'error' ? options.onRetry : undefined, options.busy),
+      retryButton(t, row.status === 'error' ? options.onRetry : undefined, options.busy, row.name),
     ),
     // A quiet row's detail ("not mounted yet — this session has not started a
     // turn") is a fact about a *normal* state, and the mockup draws `idle` as a

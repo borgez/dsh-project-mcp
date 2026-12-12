@@ -492,8 +492,11 @@ export interface ProjectMcpService {
    * background, because waiting for it is what made the panel's `Retry` look
    * hung while a server was still connecting.
    * @param projectRoot - restricts the drop and the pass to one project.
+   * @param server - restricts the drop to one declared `serverName`; the row's
+   * own button names its server, so it never restarts the project's other
+   * failed mounts.
    */
-  retry(projectRoot?: string): Promise<void>
+  retry(projectRoot?: string, server?: string): Promise<void>
   /**
    * Watch the picture instead of asking for it: the listener is told the current
    * state at once, then once per change that changes something. Backs the
@@ -578,7 +581,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     snapshot: () => runtime.snapshot(),
     syncNow: (projectRoot) => runtime.syncNow(projectRoot),
     syncSoon: (projectRoot) => runtime.syncSoon(projectRoot),
-    retry: (projectRoot) => runtime.retry(projectRoot),
+    retry: (projectRoot, server) => runtime.retry(projectRoot, server),
     release: (agentId) => runtime.release(agentId),
     toolFacts: (projectRoot, sessionId, name) => runtime.toolFactsOf(projectRoot, sessionId, name),
     save: (request) => runtime.saveEntry(request),

@@ -87,11 +87,18 @@ export function conflictBody(
  * settings page — while the action itself still stays inside `projectRoot`.
  * @param projectRoot - the project the action applies to, when the surface has one.
  * @param full - ask for the whole snapshot in the answer.
+ * @param server - narrow a `retry` to one declared `serverName`, as a row's own
+ * button does; omitted retries every failed mount of the project.
  * @returns the request body; `{}` when there is no project to name.
  */
-export function operatorBody(projectRoot: string | undefined, full = false): OperatorRequest {
+export function operatorBody(
+  projectRoot: string | undefined,
+  full = false,
+  server?: string,
+): OperatorRequest {
   if (projectRoot === undefined) return {}
-  return full ? { projectRoot, full: true } : { projectRoot }
+  const scope = full ? { projectRoot, full: true } : { projectRoot }
+  return server === undefined ? scope : { ...scope, server }
 }
 
 /**

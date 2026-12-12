@@ -363,7 +363,7 @@ export function createRouteHandler(
     }
     if (method === 'POST' && action === 'retry') {
       const request = operatorRequestOf(await readJson(req))
-      await reply(res, () => service.retry(request.projectRoot), request)
+      await reply(res, () => service.retry(request.projectRoot, request.server), request)
       return
     }
     if (method === 'POST' && action === 'release') {
@@ -472,12 +472,15 @@ export function createRouteHandler(
  * operator request at all — a surface that predates the field, a `{}`, a
  * malformed value — reads as the global call it used to be.
  * @param body - the parsed request body.
- * @returns the project the action applies to, and the answer shape asked for.
+ * @returns the project the action applies to, the one server a `retry` names,
+ * and the answer shape asked for.
  */
 export function operatorRequestOf(body: Record<string, unknown>): OperatorRequest {
   const projectRoot = body.projectRoot
+  const server = body.server
   return {
     ...(typeof projectRoot === 'string' && projectRoot !== '' ? { projectRoot } : {}),
+    ...(typeof server === 'string' && server !== '' ? { server } : {}),
     ...(body.full === true ? { full: true } : {}),
   }
 }

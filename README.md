@@ -227,7 +227,7 @@ ctx.get('projectMcp').snapshot()
 // usage: { [serverName]: ServerUsage } — absent until something was counted
 ctx.get('projectMcp').syncNow(root?)  // reconcile and await it; `root` scopes it to one project
 ctx.get('projectMcp').syncSoon(root?)  // same pass, answered at once — the panel's `Sync`
-ctx.get('projectMcp').retry(root?)     // drop the failed mounts, then re-mount them in the background
+ctx.get('projectMcp').retry(root?, server?) // drop the failed mounts, then re-mount them in the background; `server` narrows it to one
 ctx.get('projectMcp').subscribe(change => …) // push: the current SnapshotChange at once, then one per change
 // SnapshotChange: { revision, snapshot } — every frame carries the whole snapshot
 ctx.get('projectMcp').save({ projectRoot, server, document, revision, entry })
@@ -672,7 +672,10 @@ a clock:
   when it names a root, so it mounts a lazy declaration without a turn. That is
   the one path that starts a server for a session which is not working, and it
   is deliberate: the `POST sync|retry` routes and scripted reconciliation call
-  it. `syncSoon()` and `retry()` answer as soon as the request is accepted — the
+  it. A `retry(root, server)` narrows the drop to that one failed mount, which
+  is what a row's own `Retry` sends — the project-wide `Retry failed` names no
+  server and still retries every failure of the project. `syncSoon()` and
+  `retry()` answer as soon as the request is accepted — the
   pass is background work, and the panel reads its outcome off the status
   channel instead of holding a response open for `connectTimeoutMs`.
 - Every created process writes exactly one `info` line naming the session, the

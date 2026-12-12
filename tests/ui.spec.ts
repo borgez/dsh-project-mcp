@@ -47,8 +47,9 @@ function fakeService(overrides: Partial<ProjectMcpService> = {}) {
     syncSoon: (projectRoot) => {
       calls.push(projectRoot === undefined ? 'syncSoon' : `syncSoon:${projectRoot}`)
     },
-    retry: async (projectRoot) => {
-      calls.push(projectRoot === undefined ? 'retry' : `retry:${projectRoot}`)
+    retry: async (projectRoot, server) => {
+      const scope = projectRoot === undefined ? 'retry' : `retry:${projectRoot}`
+      calls.push(server === undefined ? scope : `${scope}#${server}`)
     },
     release: async (agentId) => {
       calls.push(`release:${agentId ?? 'all'}`)
@@ -219,6 +220,19 @@ describe('panel routes', () => {
     ])
     expect(retry.body?.value?.watchedFiles).toEqual(['/tmp/repo'])
     expect(sync.body?.value?.projects).toHaveLength(1)
+  })
+
+  it('narrows a retry to the server the body names, and leaves a sync whole', async () => {
+    const { service, calls } = fakeService({ snapshot: () => TWO_PROJECTS })
+    const handler = createRouteHandler(service)
+
+    // A row's own Retry names its server; the toolbar's retry names none, so it
+    // still drops the project's every failed mount.
+    await call(handler, 'POST', `${ROUTE_PREFIX}/retry`, { projectRoot: '/tmp/repo', server: 'gateway' })
+    await call(handler, 'POST', `${ROUTE_PREFIX}/retry`, { projectRoot: '/tmp/repo' })
+    await call(handler, 'POST', `${ROUTE_PREFIX}/sync`, { projectRoot: '/tmp/repo', server: 'gateway' })
+
+    expect(calls).toEqual(['retry:/tmp/repo#gateway', 'retry:/tmp/repo', 'syncSoon:/tmp/repo'])
   })
 
   it('keeps the whole snapshot for a surface that lists every project', async () => {

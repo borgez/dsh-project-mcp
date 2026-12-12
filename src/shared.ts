@@ -63,6 +63,14 @@ export const ROUTE_ACTIONS = {
 export interface OperatorRequest {
   /** Project the action applies to; omitted covers every project. */
   readonly projectRoot?: string
+  /**
+   * `retry` only: the one declared `serverName` to drop and mount again.
+   *
+   * A row's own retry names its server, so pressing it never restarts the
+   * project's other failed mounts. Omitted retries every failed mount of
+   * `projectRoot` (or of every project), which is what "Retry failed" asks for.
+   */
+  readonly server?: string
   /** Answer with the whole snapshot rather than `projectRoot`'s slice. */
   readonly full?: boolean
 }

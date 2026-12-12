@@ -484,6 +484,40 @@ describe('connect watchdog', () => {
     await runtime.disposeAll()
   })
 
+  it('retries only the server a row named, not every failed mount of the project', async () => {
+    const project = makeProject({
+      gateway: { command: 'docker' },
+      audit: { command: 'node', args: ['server.mjs'] },
+    })
+    const scopes = scopesFor({ activationError: 'boom' })
+    const runtime = runtimeFor(scopes, { connectTimeoutMs: 60_000 })
+    runtime.attach(new FakeScope([fakeAgent('session-1', project.session, new SupervisedCtx())]))
+
+    await runtime.syncNow()
+    const rows = (): { name: string; status: string }[] => runtime.snapshot().projects[0]?.rows ?? []
+    await waitFor(() => rows().every((row) => row.status === 'error'))
+    const holder = projectCtx(scopes, project.root)
+    expect(holder.mounts.map((mount) => mount.name)).toEqual(['gateway', 'audit'])
+
+    // The operator fixes the server and presses that row's own Retry: the named
+    // mount is dropped and rebuilt, the project's other failure is left alone.
+    holder.activationError = undefined
+    await runtime.retry(undefined, 'gateway')
+    await runtime.syncNow()
+
+    const gateway = holder.mounts.filter((mount) => mount.name === 'gateway')
+    const audit = holder.mounts.filter((mount) => mount.name === 'audit')
+    expect(gateway).toHaveLength(2)
+    expect(gateway[0]?.disposed).toBe(true)
+    expect(audit).toHaveLength(1)
+    expect(audit[0]?.disposed).toBe(false)
+    await waitFor(() => holder.names.has('mcp__gateway__tool'))
+    await runtime.syncNow()
+    expect(rows().find((row) => row.name === 'gateway')?.status).toBe('active')
+    expect(rows().find((row) => row.name === 'audit')?.status).toBe('error')
+    await runtime.disposeAll()
+  })
+
   it('never leaks arguments or a URL query string into the detail', async () => {
     const stdio = makeProject({
       figma: { command: 'npx', args: ['--figma-api-key=figd_SUPERSECRET'] },

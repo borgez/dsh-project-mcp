@@ -1039,9 +1039,12 @@ describe('the sidebar panel', () => {
     await settle()
 
     expect(calls[1]?.url).toBe(`${ROUTE_PREFIX}/${ROUTE_ACTIONS.retry}`)
+    // The press names its own row's server, so the host drops and re-mounts that
+    // one mount — not every failed mount of the project, which is what the
+    // disclosure's `Retry failed` asks for.
     expect(calls[1]?.init).toMatchObject({
       method: 'POST',
-      body: JSON.stringify({ projectRoot: '/repo' }),
+      body: JSON.stringify({ projectRoot: '/repo', server: 'gateway' }),
     })
   })
 

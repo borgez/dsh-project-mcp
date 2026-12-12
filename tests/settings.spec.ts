@@ -630,13 +630,13 @@ describe('the table view’s row actions', () => {
   const table = { project: REPO, onSelectServer: () => undefined, t }
 
   it('retries the broken row in place, and opens the editor on every other row', () => {
-    const retried: string[] = []
+    const retried: (string | undefined)[] = []
     const opened: (string | undefined)[] = []
     const tree = resolve(
       ServerTable({
         ...table,
         onSelectServer: (name) => opened.push(name),
-        onRetry: () => retried.push('retry'),
+        onRetry: (server) => retried.push(server),
         busy: false,
       }),
     )
@@ -652,8 +652,11 @@ describe('the table view’s row actions', () => {
     expect(switches.every((element) => element.props.disabled === true)).toBe(true)
     const retry = button(tree, t('retry'))
     expect(retry?.props.disabled).toBe(false)
+    // The press names the row's own server: the page's `Retry` is per mount,
+    // like the tab's, and the project-wide action is the toolbar's.
+    expect(retry?.props.title).toBe(t('retryServerHint'))
     ;(retry?.props.onClick as () => void)()
-    expect(retried).toEqual(['retry'])
+    expect(retried).toEqual(['gateway'])
 
     const more = elements(tree).filter(
       (element) => element.type === 'button' && texts(element).join('') === t('rowActionsMore'),

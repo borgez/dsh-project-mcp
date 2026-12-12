@@ -2786,6 +2786,28 @@ describe('subscribe', () => {
     expect(revisions).toHaveLength(announced)
   })
 
+  it('folds several changes of one tick into one frame', async () => {
+    const project = makeProject({ alpha: { command: 'npx' } })
+    const { runtime } = harness()
+    runtime.attach(new FakeScope([fakeAgent('session-1', project.session).agent]))
+    await runtime.syncNow()
+
+    const pins: string[][] = []
+    runtime.subscribe((change) => pins.push([...(change.snapshot.projects[0]?.policy?.pins ?? [])]))
+    const opened = pins.length
+
+    // Two writes in one synchronous tick: each marks the picture dirty, and the
+    // queue builds and serialises it once — after both, so the one frame
+    // carries both pins rather than each frame carrying one.
+    runtime.setPin({ projectRoot: project.root, tool: 'mcp__alpha__run', pinned: true })
+    runtime.setPin({ projectRoot: project.root, tool: 'mcp__alpha__walk', pinned: true })
+    expect(pins).toHaveLength(opened)
+
+    await Promise.resolve()
+    expect(pins).toHaveLength(opened + 1)
+    expect(pins.at(-1)).toEqual(['mcp__alpha__run', 'mcp__alpha__walk'])
+  })
+
   it('reports a listener that throws on its first picture without failing the subscribe', () => {
     const { runtime, warnings } = harness()
 

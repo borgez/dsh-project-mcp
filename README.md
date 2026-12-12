@@ -228,7 +228,7 @@ ctx.get('projectMcp').snapshot()
 ctx.get('projectMcp').syncNow(root?)  // reconcile and await it; `root` scopes it to one project
 ctx.get('projectMcp').syncSoon(root?)  // same pass, answered at once — the panel's `Sync`
 ctx.get('projectMcp').retry(root?, server?) // drop the failed mounts, then re-mount them in the background; `server` narrows it to one
-ctx.get('projectMcp').subscribe(change => …) // push: the current SnapshotChange at once, then one per change
+ctx.get('projectMcp').subscribe(change => …) // push: the current SnapshotChange at once, then one per tick that changed anything
 // SnapshotChange: { revision, snapshot } — every frame carries the whole snapshot
 ctx.get('projectMcp').save({ projectRoot, server, document, revision, entry })
 // { ok: true, snapshot } | { ok: false, code: 'invalid' | 'blocked' | 'conflict' | 'not-found' | 'failed' }
@@ -726,8 +726,10 @@ the runtime in process: the host half registers HTTP routes on the DSH web serve
 `{ ok: false, error }`.
 
 `GET /project-mcp/events` is the status channel: Server-Sent Events, one frame
-per change (`event: change`, `data: { revision, snapshot }`), and a `hello` frame
-carrying the current picture the moment a panel subscribes. DSH's web server
+per change (`event: change`, `data: { revision, snapshot }`) — changes that land
+together in one tick share a frame, so a pass that mounts several servers pushes
+one picture rather than one per mount — and a `hello` frame carrying the current
+picture the moment a panel subscribes. DSH's web server
 hands a route the raw response and exempts `text/event-stream` from its gzip
 filter, so the stream is not buffered; a comment frame every 15 s keeps an idle
 connection warm. The panel stops polling while the stream is open and falls back

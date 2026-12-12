@@ -929,6 +929,8 @@ export class ProjectMcpRuntime {
   private foreignRevision = 0
   /** JSON of the last announced picture, so an unchanged pass announces nothing. */
   private announced: string | undefined
+  /** Whether this tick's announce is already queued; see {@link notify}. */
+  private announceQueued = false
   /**
    * Disposer of the DSH-log subscriber this runtime installs on the notification
    * service in {@link ProjectMcpRuntime.attach}. One subscription per live
@@ -1126,7 +1128,8 @@ export class ProjectMcpRuntime {
    * that committed, a mount that appeared or connected, a release, a save, a
    * policy write. A rescan that found the same servers announces nothing, so an
    * open panel receives no traffic for a project nothing is happening in.
-   * @param listener - told the revision and the whole snapshot it belongs to.
+   * @param listener - told the revision and the whole snapshot it belongs to;
+   * changes that land together in one tick share one frame.
    * @returns a disposer that stops watching.
    */
   subscribe(listener: (change: SnapshotChange) => void): () => void {
@@ -1148,8 +1151,29 @@ export class ProjectMcpRuntime {
    * watcher event and every rescan tick, and almost all of them re-derive the
    * same rows. With no listener attached nothing is built at all — a headless
    * host pays nothing for a channel nobody reads.
+   *
+   * One announce per tick, not one per mutation: a pass that mounts N servers
+   * notifies N times, and each announce builds and serialises the whole picture
+   * (`JSON.stringify` of every project's rows and every session's presentation).
+   * The queue drains at the next `await`, which is exactly when the row a mount
+   * just made renderable becomes readable — so coalescing costs the panel no
+   * latency it can see, and a burst of mounts costs one picture instead of N.
    */
   private notify(): void {
+    if (this.listeners.size === 0 || this.disposed || this.announceQueued) return
+    this.announceQueued = true
+    queueMicrotask(() => {
+      this.announceQueued = false
+      this.announce()
+    })
+  }
+
+  /**
+   * Build, compare and push the picture. Runs on the microtask {@link notify}
+   * queues, so it reads the state after every mutation of the tick that asked
+   * for it.
+   */
+  private announce(): void {
     if (this.listeners.size === 0 || this.disposed) return
     const snapshot = this.snapshot()
     const digest = JSON.stringify(snapshot)

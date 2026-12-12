@@ -927,6 +927,33 @@ export class ProjectMcpRuntime {
   private foreignCache: { revision: number; schemas: ToolSchemaLike[] } | undefined = undefined
   /** Registry revision: bumped by every `tools/change` a masked session sees. */
   private foreignRevision = 0
+  /**
+   * Registry revision for the mount catalogs, bumped by every `tools/change` in
+   * the process.
+   *
+   * The event is emitted from the service's own context and cordis hands it down
+   * the scope chain, so one listener here hears a registration made in any scope
+   * (`tests/scope-events.spec.ts` pins that). Coarse on purpose: a revision that
+   * moved for an unrelated change costs one projection, a revision that missed
+   * one would serve tools that are gone.
+   */
+  private catalogRevision = 0
+  /** Disposer of the catalog revision's subscription; `undefined` before `attach`. */
+  private detachCatalog: (() => void) | undefined
+  /**
+   * Each home's catalog projection, at the revision it was read.
+   *
+   * A read path projects the home's whole catalog — the registry deep-clones every
+   * visible definition's schema — and a pass reads it for every session it
+   * reconciles and again for every assembly that follows. The projection is only
+   * cached once the registry subscription is in place: a composition whose `ctx`
+   * publishes no events cannot say when the catalog moved, and then every read
+   * stays a fresh projection rather than a stale one.
+   */
+  private readonly catalogs = new WeakMap<
+    object,
+    { revision: number; schemas: ToolSchemaLike[] }
+  >()
   /** JSON of the last announced picture, so an unchanged pass announces nothing. */
   private announced: string | undefined
   /** Whether this tick's announce is already queued; see {@link notify}. */
@@ -957,6 +984,7 @@ export class ProjectMcpRuntime {
     // path: this runtime's own logger subscribes here, once, and is told every
     // event the runtime publishes.
     this.detachLog ??= subscribeEvent(logConsumer(this.ctx.logger))
+    this.detachCatalog ??= this.watchCatalog()
     this.listAgents = () => scope.agents.list()
     scope.on('agent/created', ({ agent }) => {
       if (this.disposed) return
@@ -2221,6 +2249,13 @@ export class ProjectMcpRuntime {
   /** Dispose every mount, scope, watcher and timer owned by this runtime. */
   async disposeAll(): Promise<void> {
     this.disposed = true
+    const detachCatalog = this.detachCatalog
+    this.detachCatalog = undefined
+    try {
+      detachCatalog?.()
+    } catch {
+      // A disposer that throws is still dropped: the runtime is going away.
+    }
     if (this.timer !== undefined) clearInterval(this.timer)
     if (this.debounce !== undefined) clearTimeout(this.debounce)
     this.timer = undefined
@@ -3826,14 +3861,60 @@ export class ProjectMcpRuntime {
    * @returns the home's schemas, or none when the read fails.
    */
   private schemasOf(home: MountHome, agentId: string): ToolSchemaLike[] {
+    return this.catalogOf(home.key, agentId)
+  }
+
+  /**
+   * One scope's visible definitions, projected at most once per registry
+   * revision.
+   *
+   * The registry answers a projection by deep-cloning every visible definition's
+   * schema, and this runtime asks for one on every assembly, every panel picture
+   * and every detail read. Between two `tools/change` events the answer cannot
+   * differ, so it is kept: the array and its objects are shared by every reader
+   * of that revision and are treated as read-only. The cache is keyed by the
+   * scope key the read was made through — a home's, or a session's, which is a
+   * different chain with different forwarders.
+   * @param key - scope key the registry resolves the projection for.
+   * @param agentId - the session the read is attributed to, for the warning.
+   * @returns the projection, or none when the read fails.
+   */
+  private catalogOf(key: object, agentId: string): ToolSchemaLike[] {
+    const cached = this.catalogs.get(key)
+    if (cached !== undefined && cached.revision === this.catalogRevision) return cached.schemas
     try {
-      return this.ctx.tools.schemas(home.key)
+      const schemas = this.ctx.tools.schemas(key)
+      // Cached only when something can say the catalog moved (see the field).
+      if (this.detachCatalog !== undefined) this.catalogs.set(key, { revision: this.catalogRevision, schemas })
+      return schemas
     } catch (error) {
       this.ctx.logger.warn(
         `project-mcp: reading the tool catalog of session ${agentId} failed: ${errorText(error)}`,
       )
       return []
     }
+  }
+
+  /**
+   * Follow the registry for the catalog revision.
+   *
+   * One subscription for the whole runtime, on the plugin's own context: the
+   * event is emitted from the tools service's context and cordis propagates it
+   * down the scope chain, so this hears what a session scope hears and what a
+   * parented session — which keeps no bridge and therefore no listener of its
+   * own — cannot hear. A composition without an event surface answers nothing,
+   * and the read path then keeps projecting.
+   * @returns the disposer, or `undefined` when the context publishes no events.
+   */
+  private watchCatalog(): (() => void) | undefined {
+    const surface = this.ctx as unknown as {
+      on?: (name: string, handler: () => void) => (() => void) | undefined
+    }
+    if (typeof surface.on !== 'function') return undefined
+    const detach = surface.on.call(this.ctx, 'tools/change', () => {
+      this.catalogRevision += 1
+    })
+    return typeof detach === 'function' ? detach : undefined
   }
 
   /**
@@ -3850,16 +3931,9 @@ export class ProjectMcpRuntime {
    * @returns the visible MCP schemas, or none when the read fails.
    */
   private visibleSchemas(state: AgentState): ToolSchemaLike[] {
-    try {
-      return this.ctx.tools.schemas(state.agent).filter(
-        (schema) => schema.name.startsWith('mcp__') && schema.name !== SEARCH_TOOL_NAME,
-      )
-    } catch (error) {
-      this.ctx.logger.warn(
-        `project-mcp: reading the visible MCP surface of session ${state.agent.id} failed: ${errorText(error)}`,
-      )
-      return []
-    }
+    return this.catalogOf(state.agent, state.agent.id).filter(
+      (schema) => schema.name.startsWith('mcp__') && schema.name !== SEARCH_TOOL_NAME,
+    )
   }
 
   /**

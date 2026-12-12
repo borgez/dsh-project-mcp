@@ -296,9 +296,14 @@ describe('apply', () => {
     ])
     expect(typeof host.registrations[0]?.handler).toBe('function')
 
-    // The volatile-merge listener rides the loader's live-edit event, and the
-    // counter listener rides the registry's own result event.
-    expect([...host.listeners.keys()]).toEqual(['loader/volatile-update', 'tools/result'])
+    // The volatile-merge listener rides the loader's live-edit event, the counter
+    // listener rides the registry's own result event, and the catalog revision
+    // rides `tools/change` — the one event that says a projection may be stale.
+    expect([...host.listeners.keys()]).toEqual([
+      'loader/volatile-update',
+      'tools/change',
+      'tools/result',
+    ])
   })
 
   it('re-resolves the config when the loader announces a volatile update', async () => {

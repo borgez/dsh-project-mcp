@@ -431,11 +431,17 @@ function harness(
    * from one that found it level.
    */
   const changes = { count: 0 }
+  /** Set once the host double exists; the event surface the runtime subscribes. */
+  let hostEmit: (name: string) => void = () => undefined
   const onChange = (): void => {
     changes.count += 1
     for (const double of minted) {
       for (const listener of double.listeners.get('tools/change') ?? []) void listener()
     }
+    // The real registry emits on the tools service's context, which cordis hands
+    // down the chain; the double emits on the host context it stands for, where
+    // the runtime's catalog revision listens.
+    hostEmit('tools/change')
   }
   const scopes = fakeScopes<FakeAgentCtx>(
     () => {
@@ -485,7 +491,20 @@ function harness(
       parameters: definition.parameters,
     })),
   }
+  const hostListeners = new Map<string, (() => void)[]>()
   const host = {
+    on: (name: string, handler: () => void): (() => void) => {
+      const list = hostListeners.get(name) ?? []
+      list.push(handler)
+      hostListeners.set(name, list)
+      return () => {
+        const at = list.indexOf(handler)
+        if (at >= 0) list.splice(at, 1)
+      }
+    },
+    emit: (name: string): void => {
+      for (const handler of [...(hostListeners.get(name) ?? [])]) handler()
+    },
     logger: {
       debug: () => undefined,
       info: () => undefined,
@@ -553,6 +572,7 @@ function harness(
       get: (name: string) => (name === 'tools' ? doubleOf((scope as { ctx: object }).ctx).tools : undefined),
     }) as never,
   })
+  hostEmit = (name) => host.emit(name)
   /**
    * Arm `error` for the project scopes this runtime has minted and will mint.
    *
@@ -1492,6 +1512,32 @@ describe('ProjectMcpRuntime', () => {
     rewrite(project.root, { alpha: { command: 'npx', args: ['changed'] } })
     await runtime.syncNow()
     expect(schemasCalls.count).toBeGreaterThan(afterMount)
+  })
+
+  it('projects a home’s catalog once until the registry moves', async () => {
+    const project = makeProject({ alpha: { command: 'npx' } })
+    const { runtime, schemasCalls, projectDouble } = harness()
+    runtime.attach(new FakeScope([fakeAgent('session-1', project.session).agent]))
+    await runtime.syncNow()
+
+    // A read path projects the scope's whole catalog, and the registry answers by
+    // deep-cloning every definition's schema. Between two registry changes the
+    // answer cannot differ, so the first picture warms the caches and the next
+    // reads are free.
+    runtime.snapshot()
+    const warm = schemasCalls.count
+    runtime.snapshot()
+    runtime.snapshot()
+    expect(schemasCalls.count).toBe(warm)
+
+    // The registry moved: `tools/change` is what says the projection is stale,
+    // and the next picture pays for it again — once.
+    projectDouble(project.root).tools.register(foreignTool('mcp__alpha__late'))
+    runtime.snapshot()
+    const moved = schemasCalls.count
+    expect(moved).toBeGreaterThan(warm)
+    runtime.snapshot()
+    expect(schemasCalls.count).toBe(moved)
   })
 
   it('watches the project root while a session is bound to it', async () => {

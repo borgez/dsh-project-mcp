@@ -194,14 +194,15 @@ Done as one arc (F-46 … F-49), each with a registry row in `docs/features.md`:
   idle set anyway (`sameNames` short-circuits the second round). Next step, not a plugin-disable
   rerun: sample a **live session with no turn in flight**, or the desktop main process through its
   inspector, and attribute the timer callbacks there.
-- **The read path re-projects the project's catalog on every read.** `mountedSchemas` →
-  `syncBridge` → the `#syncOnce` probe calls `ctx.tools.schemas(project)`, which the registry
-  answers by deep-cloning every visible definition's schema — so one step assembly, one `GET tool`
-  and one mask assembly each pay a full projection of the project's catalog, and F-63's storm
-  profile put 52% of its samples in that collector. A revision-keyed cache of the projection per
-  mount home is the plugin-side stopgap (the pattern `foreignCache` already uses for the host
-  plane); the real fix is the cheap name read that the registry's own `idea` row asks for.
-
+- **The read path re-projects a scope's catalog on every read. Taken by F-75.** The cost is real and
+  measured in F-63's storm (52% of its samples inside the collector): `mountedSchemas`/`visibleSchemas`
+  ask the registry for a scope's visible definitions and get a deep clone of every definition's schema,
+  once per assembly, per session in a panel picture and per `GET tool`. F-75 keeps that projection per
+  scope key at a runtime-wide revision bumped by **one** `tools/change` listener on the plugin's own
+  context — sound because cordis hands the event down the scope chain, which `tests/scope-events.spec.ts`
+  pins (`tools/change` is emitted from the tools service's context, and a listener above it hears a
+  registration made below it). What remains harness-side is the same idea row above: a cheap name read
+  would remove even that one projection per revision.
 - The memory attribution of the same host — agents never disposed after a session is opened, the
   whole `session_projcache` domain held in RAM, an unbounded transcript DOM in the client — is a
   harness-side finding and is not repeated here; nothing in this plugin owns it.

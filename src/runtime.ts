@@ -22,6 +22,7 @@ import { readFileSync, statSync, watch } from 'node:fs'
 import type { FSWatcher } from 'node:fs'
 import { homedir } from 'node:os'
 import * as mcpClient from '@deepseek-ai/dsh-mcp-client'
+import type { McpConnectionStatus, McpConnectionStatusHandle } from '@deepseek-ai/dsh-mcp-client'
 import { bindScopeParent, createScope, scopeOf } from '@deepseek-ai/dsh-scope'
 import type { Scope, ScopeParentBinding } from '@deepseek-ai/dsh-scope'
 import type { Context } from '@deepseek-ai/cordis'
@@ -349,6 +350,16 @@ export interface RuntimeOptions {
   /** Plugin object mounted per server; defaults to `@deepseek-ai/dsh-mcp-client`. */
   plugin?: unknown
   /**
+   * Connection-status host the mounts go through; defaults to the client
+   * package's own `McpClientHost`.
+   *
+   * Injected by tests: the host is what tells the watchdog a server answered,
+   * so a test that needs "connected, no tools" drives it here. With a `plugin`
+   * injected and no host, mounts keep the direct path and the watchdog its
+   * tool-visibility reading — which is the pre-host behaviour.
+   */
+  host?: unknown
+  /**
    * Scope factory; defaults to `createScope` from `@deepseek-ai/dsh-scope`.
    * Called once per session and once per project that mounts something. The
    * parent link of a session scope is established by the runtime itself, before
@@ -427,6 +438,26 @@ interface MountFiber {
   await?(): Promise<unknown>
   /** The in-flight load/unload transition, as Cordis publishes it on every fiber. */
   inertia?: Promise<void> | undefined
+}
+
+/**
+ * The subset of `McpClientHost` this runtime mounts through.
+ *
+ * The host is the module's own surface for a plugin that manages MCP servers:
+ * it owns the instance fibers and answers the connection status a mounted
+ * server publishes. Without it the runtime cannot tell "the server is running
+ * and exposes no tool" from "the server never came up", which is the whole
+ * difference between an `up` row and a stall.
+ */
+interface McpHostLike {
+  /** Mount one server below the host and answer its status and teardown. */
+  mount(config: unknown): McpInstanceLike
+}
+
+/** One server mounted below the host: its status when activation finishes, and its teardown. */
+interface McpInstanceLike {
+  readonly ready: Promise<McpConnectionStatusHandle>
+  dispose(): Promise<unknown>
 }
 
 /** Result of a bounded wait on a fiber operation. */
@@ -576,6 +607,15 @@ interface MountedInstance {
   projectRoot: string
   fingerprint: string
   fiber: MountFiber | undefined
+  /** The host-mounted instance, when this mount went through `McpClientHost`. */
+  instance: McpInstanceLike | undefined
+  /**
+   * The client's own connection status, once its activation reported one.
+   *
+   * Set only on the host path: a mount made through `ctx.plugin` has no handle
+   * to it, and the watchdog then keeps its former tool-visibility reading.
+   */
+  statusHandle: McpConnectionStatusHandle | undefined
   status: ServerStatus
   detail: string | undefined
   /** Wire companions of {@link MountedInstance.detail} (F-48), set with it. */
@@ -940,6 +980,16 @@ export class ProjectMcpRuntime {
   private catalogRevision = 0
   /** Disposer of the catalog revision's subscription; `undefined` before `attach`. */
   private detachCatalog: (() => void) | undefined
+  /**
+   * One `McpClientHost` per mount scope, minted with that scope.
+   *
+   * It is the module's own surface for a plugin managing MCP servers, and the
+   * only way this runtime learns what the client knows: whether a mounted
+   * server is `connected`, and why one is not. `undefined` records that the
+   * scope has no host — the package did not export one, or the scope refused it
+   * — so a later mount does not try again.
+   */
+  private readonly hosts = new WeakMap<object, McpHostLike | undefined>()
   /**
    * Each home's catalog projection, at the revision it was read.
    *
@@ -3215,6 +3265,8 @@ export class ProjectMcpRuntime {
       projectRoot: home.projectRoot,
       fingerprint: fingerprint(config),
       fiber: undefined,
+      instance: undefined,
+      statusHandle: undefined,
       status: 'connecting',
       detail: undefined,
       detailCode: undefined,
@@ -3237,14 +3289,10 @@ export class ProjectMcpRuntime {
       if (scope === undefined) {
         throw new Error('the project scope could not be minted, so the instance has no scope to register in')
       }
-      const plugin = this.options.plugin ?? mcpClient
-      // Call through the receiver: `ctx.plugin` is a context-bound method and
-      // an extracted reference would lose `this`.
-      const target = scope.ctx as unknown as {
-        plugin(plugin: unknown, config: unknown): MountFiber
-      }
-      const fiber = target.plugin(plugin, clientConfig(runtimeConfigOf(config, runtimeName)))
-      mount.fiber = fiber
+      const resolved = clientConfig(runtimeConfigOf(config, runtimeName))
+      const host = this.hostFor(scope)
+      if (host === undefined) mount.fiber = this.mountThroughPlugin(scope, resolved)
+      else mount.instance = host.mount(resolved)
       const sharing: CodedText = state.parentLinked
         ? { code: 'mount.sharingShared', text: 'one shared instance for every session of this project' }
         : {
@@ -3265,10 +3313,121 @@ export class ProjectMcpRuntime {
       })
       // Not awaited: the pass returns with the mount recorded and `connecting`,
       // and whatever the activation turns out to be is written from behind it.
-      this.observeActivation(home, mount, `activation of ${name}`, fiber)
+      const instance = mount.instance
+      if (instance === undefined) {
+        this.observeActivation(home, mount, `activation of ${name}`, mount.fiber as MountFiber)
+      } else {
+        this.observeReadiness(home, mount, `activation of ${name}`, instance)
+      }
     } catch (error) {
       this.recordMountFailure(home, mount, error)
     }
+  }
+
+  /**
+   * Mount one server directly through the client plugin — the path a home takes
+   * when it has no `McpClientHost`: an older package that exports none, and a
+   * test that injects its own plugin object.
+   *
+   * The caller watches the fiber's activation. No connection status is
+   * reachable this way, so such a mount keeps the watchdog's tool-visibility
+   * reading as its only evidence of liveness.
+   * @param scope - the scope the instance registers in.
+   * @param config - the client configuration, already validated.
+   * @returns the instance fiber.
+   */
+  private mountThroughPlugin(scope: Pick<Scope, 'ctx' | 'dispose'>, config: unknown): MountFiber {
+    const plugin = this.options.plugin ?? mcpClient
+    // Call through the receiver: `ctx.plugin` is a context-bound method and
+    // an extracted reference would lose `this`.
+    const target = scope.ctx as unknown as {
+      plugin(plugin: unknown, config: unknown): MountFiber
+    }
+    return target.plugin(plugin, config)
+  }
+
+  /**
+   * The `McpClientHost` of one scope, minted on first use.
+   *
+   * Minted against the scope, so it lives exactly as long as the project's
+   * instances do: a re-minted scope gets its own host, and the instances of the
+   * old one went with it. `undefined` is remembered too — a package without the
+   * export must not pay a re-inspection per mount.
+   * @param scope - the scope whose instances the host owns.
+   * @returns the host, or `undefined` when this composition has none.
+   */
+  private hostFor(scope: Pick<Scope, 'ctx' | 'dispose'>): McpHostLike | undefined {
+    const injected = this.options.host as McpHostLike | undefined
+    // An injected plugin is a double: it carries no host and no status, so the
+    // mount takes the direct path unless a test handed a host over as well.
+    if (injected === undefined && this.options.plugin !== undefined) return undefined
+    const key = scope.ctx as unknown as object
+    if (this.hosts.has(key)) return this.hosts.get(key)
+    const ctor = (mcpClient as { McpClientHost?: new (ctx: Context) => McpHostLike }).McpClientHost
+    let host: McpHostLike | undefined = injected
+    if (host === undefined && typeof ctor === 'function') {
+      try {
+        host = new ctor(scope.ctx)
+      } catch (error) {
+        // A composition that already owns this service in the same scope keeps
+        // working through the plugin path; the status is what it loses.
+        this.ctx.logger.warn(`project-mcp: no connection status for this project: ${errorText(error)}`)
+      }
+    }
+    this.hosts.set(key, host)
+    return host
+  }
+
+  /**
+   * Watch one host-mounted instance until its connection status exists, so the
+   * watchdog can read the client's own verdict instead of inferring one.
+   *
+   * Nothing awaits the returned promise, so it must never reject: `waitFor`
+   * answers a rejected readiness with `{ kind: 'failed' }`, and the final
+   * `catch` is the backstop for the recorder itself.
+   * @param home - the home the mount was recorded in, read to see it is current.
+   * @param mount - the mount whose readiness this watches.
+   * @param label - the wait label, as `waitFor` names it in the debug line.
+   * @param instance - the host instance to wait for.
+   */
+  private observeReadiness(
+    home: MountHome,
+    mount: MountedInstance,
+    label: string,
+    instance: McpInstanceLike,
+  ): void {
+    void this.settleReadiness(home, mount, label, instance).catch((error: unknown) => {
+      this.ctx.logger.warn(
+        `project-mcp: watching the activation of ${mount.name} failed: ${errorText(error)}`,
+      )
+    })
+  }
+
+  /**
+   * The watched wait itself: readiness to its outcome, then the status handle
+   * recorded for the watchdog.
+   * @param home - the home the mount was recorded in.
+   * @param mount - the mount whose readiness this waits for.
+   * @param label - the wait label, as `waitFor` names it in the debug line.
+   * @param instance - the host instance to wait for.
+   */
+  private async settleReadiness(
+    home: MountHome,
+    mount: MountedInstance,
+    label: string,
+    instance: McpInstanceLike,
+  ): Promise<void> {
+    const outcome = await this.waitFor(label, instance.ready)
+    // A later pass may already have dropped or replaced this mount.
+    if (home.mounts.get(mount.name) !== mount) return
+    if (outcome.kind === 'failed') {
+      this.recordMountFailure(home, mount, outcome.error)
+      this.announceHome(home)
+      return
+    }
+    if (outcome.kind === 'settled') mount.statusHandle = outcome.value
+    this.syncBridgesOf(home)
+    this.announceHome(home)
   }
 
   /**
@@ -3386,10 +3545,19 @@ export class ProjectMcpRuntime {
    * @param mount - the mount to mark failed.
    * @param error - what the fiber or the registration failed with.
    */
-  private recordMountFailure(home: MountHome, mount: MountedInstance, error: unknown): void {
-    mount.status = 'error'
-    mount.failed = true
+  private recordMountFailure(
+    home: MountHome,
+    mount: MountedInstance,
+    error: unknown,
+    options: { markFailed?: boolean } = {},
+  ): void {
     const failure = failureDetail(mount, error)
+    // A state the client keeps publishing (a wait for credentials) would
+    // otherwise write the same row and the same line on every pass.
+    const unchanged = mount.status === 'error' && mount.detail === failure.text
+    mount.status = 'error'
+    mount.failed = options.markFailed ?? true
+    if (unchanged) return
     mount.detail = failure.text
     mount.detailCode = failure.code
     mount.detailParams = failure.params
@@ -4215,6 +4383,21 @@ export class ProjectMcpRuntime {
    *   teardown outlasted the wait and the mount kept its fiber.
    */
   private async disposeFiber(mount: MountedInstance): Promise<boolean> {
+    const instance = mount.instance
+    if (instance !== undefined) {
+      const outcome = await this.waitFor(`disposal of ${mount.name}`, instance.dispose())
+      if (outcome.kind === 'timeout') {
+        this.ctx.logger.warn(
+          `project-mcp: ${mount.name} is still unloading after ${formatSeconds(this.config.connectTimeoutMs)}; it keeps its serverName until a later retry finishes the drop`,
+        )
+        return false
+      }
+      if (outcome.kind === 'failed') {
+        this.ctx.logger.warn(`project-mcp: disposing ${mount.name} failed: ${errorText(outcome.error)}`)
+      }
+      mount.instance = undefined
+      return true
+    }
     const fiber = mount.fiber
     if (fiber === undefined) return true
     const outcome = await this.waitFor(
@@ -4238,78 +4421,106 @@ export class ProjectMcpRuntime {
   }
 
   /**
-   * Refresh `active`/`connecting` from the tools actually visible to the agent,
-   * and turn a mount that never produced a tool into a detailed `error` row.
+   * Refresh `active`/`connecting` from what the MCP client knows, and turn a
+   * mount that never connects into a detailed `error` row.
+   *
+   * A connected server is up, whether or not it produced a tool: the tool list
+   * is what the model may call, not a liveness probe, and a server that exposes
+   * only resources is running with nothing to call. On a host-mounted instance
+   * the verdict is read from the client's own connection status, so the
+   * terminal states it reports — a missing credential, an exhausted reconnect
+   * budget — become the row's detail instead of a stall whose cause the client
+   * already knows. A mount made through `ctx.plugin` has no status to read and
+   * keeps the former test: any tool the project registered, or a stall past
+   * `connectTimeoutMs`.
+   *
    * The watchdog is strictly read-only: it never disposes a slow server, and a
    * mount that connects later returns to `active` on its own.
    */
   private refreshStatuses(agent: AgentLike, state: AgentState): void {
     const timeout = this.config.connectTimeoutMs
     const now = Date.now()
+    const home = this.homeOf(state)
     for (const mount of this.mountsOf(state).values()) {
       // Activation failed outright: the fiber is dead, so there is nothing to
       // poll and nothing to revive without a new mount (`projectMcp.retry()`).
       if (mount.failed) continue
-      if (this.hasTools(state, mount.runtimeName)) {
-        if (mount.status !== 'active') {
-          const elapsed = formatDuration(now - mount.startedAt)
-          // Success is an event of its own level: the tab draws it green, not as
-          // one more info line, and the line names the session that sees it.
-          this.logLifecycle({
-            at: now,
-            level: 'up',
-            logLevel: 'info',
-            projectRoot: mount.projectRoot,
-            sessionId: agent.id,
-            server: mount.name,
-            message: `is up — tools visible to session ${agent.id} after ${elapsed}`,
-            code: 'mount.up',
-            params: { sessionId: agent.id, elapsed },
-            line: `${mount.name} is up in ${state.projectRoot ?? 'the project'} — its tools are visible to session ${agent.id} after ${elapsed}`,
-          })
-        }
-        mount.status = 'active'
-        mount.detail = undefined
-        mount.detailCode = undefined
-        mount.detailParams = undefined
-        mount.stalled = false
-        continue
-      }
+      const hasTools = this.hasTools(state, mount.runtimeName)
+      const connection = mount.statusHandle?.current()
       const elapsed = now - mount.startedAt
-      if (timeout > 0 && elapsed >= timeout) {
-        const firstReport = !mount.stalled
-        mount.status = 'error'
-        mount.stalled = true
-        const stall = stallDetail(mount, elapsed)
-        mount.detail = stall.text
-        mount.detailCode = stall.code
-        mount.detailParams = stall.params
-        if (firstReport) {
-          // Reported once per stall (the watchdog re-reads it every pass), with
-          // the three facts the row shows and no retry advice.
-          this.logLifecycle({
-            at: now,
-            level: 'warn',
-            logLevel: 'warn',
-            projectRoot: mount.projectRoot,
-            sessionId: agent.id,
-            server: mount.name,
-            message: `no tool appeared in ${formatDuration(elapsed)}`,
-            code: 'mount.stalled',
-            params: { elapsed: formatDuration(elapsed) },
-            detail: stall.text,
-            detailCode: stall.code,
-            ...(stall.params === undefined ? {} : { detailParams: stall.params }),
-            line: stall.text,
-          })
+      switch (connectVerdict(connection, hasTools, elapsed, timeout)) {
+        case 'active': {
+          if (hasTools && mount.status !== 'active') {
+            const since = formatDuration(elapsed)
+            // Success is an event of its own level: the tab draws it green, not as
+            // one more info line, and the line names the session that sees it.
+            this.logLifecycle({
+              at: now,
+              level: 'up',
+              logLevel: 'info',
+              projectRoot: mount.projectRoot,
+              sessionId: agent.id,
+              server: mount.name,
+              message: `is up — tools visible to session ${agent.id} after ${since}`,
+              code: 'mount.up',
+              params: { sessionId: agent.id, elapsed: since },
+              line: `${mount.name} is up in ${state.projectRoot ?? 'the project'} — its tools are visible to session ${agent.id} after ${since}`,
+            })
+          }
+          mount.status = 'active'
+          mount.detail = undefined
+          mount.detailCode = undefined
+          mount.detailParams = undefined
+          mount.stalled = false
+          continue
         }
-        continue
+        case 'failed': {
+          // The client named the cause, so the row carries it and the stall
+          // stays for mounts that never got an answer. A mount that waits for a
+          // credential is not dead: only the terminal state marks it failed.
+          if (home === undefined || connection === undefined) continue
+          this.recordMountFailure(home, mount, new Error(connectionErrorText(connection)), {
+            markFailed: connection.state === 'failed',
+          })
+          continue
+        }
+        case 'stalled': {
+          const firstReport = !mount.stalled
+          mount.status = 'error'
+          mount.stalled = true
+          const stall = stallDetail(mount, elapsed)
+          mount.detail = stall.text
+          mount.detailCode = stall.code
+          mount.detailParams = stall.params
+          if (firstReport) {
+            // Reported once per stall (the watchdog re-reads it every pass), with
+            // the three facts the row shows and no retry advice.
+            this.logLifecycle({
+              at: now,
+              level: 'warn',
+              logLevel: 'warn',
+              projectRoot: mount.projectRoot,
+              sessionId: agent.id,
+              server: mount.name,
+              message: `no tool appeared in ${formatDuration(elapsed)}`,
+              code: 'mount.stalled',
+              params: { elapsed: formatDuration(elapsed) },
+              detail: stall.text,
+              detailCode: stall.code,
+              ...(stall.params === undefined ? {} : { detailParams: stall.params }),
+              line: stall.text,
+            })
+          }
+          continue
+        }
+        default: {
+          mount.status = 'connecting'
+          mount.stalled = false
+          mount.detail = undefined
+          mount.detailCode = undefined
+          mount.detailParams = undefined
+        }
       }
-      mount.status = 'connecting'
-      mount.stalled = false
-      mount.detail = undefined
-      mount.detailCode = undefined
-      mount.detailParams = undefined
     }
   }
 
@@ -4931,6 +5142,49 @@ function failureDetail(mount: MountedInstance, error: unknown): CodedText {
     ].join('\n'),
     params,
   }
+}
+
+/**
+ * What the connect watchdog publishes for one mount.
+ *
+ * A connected server is up even when it registered no tool — it answered, and
+ * what it exposes is its own business. That rule can only be read from the
+ * client's connection status, which a host-mounted instance carries; a mount
+ * without one falls back to the visible tool list and the connect clock.
+ * `reconnecting` is not a stall: the client's supervisor owns that wait and
+ * stops with a cause of its own, which arrives as `failed`.
+ * @param connection - the client's status, when this mount has one.
+ * @param hasTools - whether the mount's project registered any tool for it.
+ * @param elapsedMs - how long the mount has been up.
+ * @param timeoutMs - the watchdog's connect budget; `0` disables the stall.
+ * @returns the row's next state.
+ */
+export function connectVerdict(
+  connection: McpConnectionStatus | undefined,
+  hasTools: boolean,
+  elapsedMs: number,
+  timeoutMs: number,
+): 'active' | 'failed' | 'connecting' | 'stalled' {
+  if (connection?.state === 'connected') return 'active'
+  // `closed` is the transport being gone, which is as fatal for a row as the
+  // client's own terminal state.
+  if (connection?.state === 'failed' || connection?.state === 'closed') return 'failed'
+  if (connection?.state === 'waiting-credentials' || connection?.state === 'waiting-authorization') {
+    return 'failed'
+  }
+  if (connection?.state === 'reconnecting') return 'connecting'
+  if (hasTools) return 'active'
+  return timeoutMs > 0 && elapsedMs >= timeoutMs ? 'stalled' : 'connecting'
+}
+
+/**
+ * The cause a connection status carries, in the client's own words.
+ * @param connection - a status the client published.
+ * @returns its diagnostic text, never empty.
+ */
+function connectionErrorText(connection: McpConnectionStatus): string {
+  if ('lastError' in connection && typeof connection.lastError === 'string') return connection.lastError
+  return connection.state === 'waiting-authorization' ? connection.reason : connection.state
 }
 
 /**

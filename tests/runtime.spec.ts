@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { bindScopeParent } from '@deepseek-ai/dsh-scope'
+import type { McpConnectionStatus } from '@deepseek-ai/dsh-mcp-client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SEARCH_TOOL_NAME } from '../src/activation.ts'
 import { PolicyStore } from '../src/policy.ts'
@@ -401,6 +402,12 @@ function harness(
    * and to the registry's global read. This is the plane `hiddenTools` masks.
    */
   globalTools: ToolDefinitionLike[] = [],
+  /**
+   * Connection-status host the mounts go through, replacing the fake plugin:
+   * the direct path answers no connection status, and a test about "connected
+   * but tool-less" needs one.
+   */
+  connectionHost?: unknown,
 ) {
   /**
    * Activation failure armed for the project scopes this runtime mints next. A
@@ -535,16 +542,20 @@ function harness(
   const store = new PolicyStore({ file: join(tmp(), 'policy.json'), flushMs: 60_000 })
   policyStores.push(store)
   const runtime = new ProjectMcpRuntime(host as unknown as Context, config(overrides), {
-    // The double stands in for the real mcp-client: its fiber is what the
-    // runtime's mount starts, so its `apply` is where a scope declares the
-    // service its registrations go through.
-    plugin: {
-      name: 'fake-mcp',
-      inject: ['tools'],
-      apply: (ctx: unknown) => {
-        (ctx as FakeAgentCtx).inject(['tools'])
-      },
-    },
+    ...(connectionHost === undefined
+      ? {
+          // The double stands in for the real mcp-client: its fiber is what the
+          // runtime's mount starts, so its `apply` is where a scope declares the
+          // service its registrations go through.
+          plugin: {
+            name: 'fake-mcp',
+            inject: ['tools'],
+            apply: (ctx: unknown) => {
+              (ctx as FakeAgentCtx).inject(['tools'])
+            },
+          },
+        }
+      : { host: connectionHost }),
     createScope: scopes.createScope,
     registry: registry as never,
     policy: store,
@@ -3241,5 +3252,69 @@ describe('lifecycle events carry their wire codes (F-48)', () => {
     const moved = latest(first.root, 200).find((event) => event.code === 'unmounting')
     expectCoded(moved, 'unmounting')
     expect(moved?.params?.reasonCode).toBe('unmount.reason.sessionMoved')
+  })
+})
+
+/**
+ * The connect watchdog reads the client's own status, not a tool count.
+ *
+ * A server that answered is running even when it published nothing to call, and
+ * the states the client reports about itself — credentials missing, the attempt
+ * budget spent — are the row's cause instead of a stall that names none.
+ */
+describe('connect status', () => {
+  /** A status handle frozen on one connection state, as the client publishes it. */
+  const handle = (status: McpConnectionStatus) => ({
+    current: () => status,
+    closure: () => ({ closeConfirmed: true }),
+    onChange: () => () => undefined,
+    registers: () => false,
+  })
+
+  it('calls a connected server up even when it published no tool', async () => {
+    const project = makeProject({ lite: { url: 'http://127.0.0.1:1/mcp' } })
+    const mounts: string[] = []
+    const host = {
+      mount: (config: { serverName: string }) => {
+        mounts.push(config.serverName)
+        return {
+          ready: Promise.resolve(handle({ state: 'connected', toolCount: 0, connectedAt: Date.now() })),
+          dispose: async () => undefined,
+        }
+      },
+    }
+    const { runtime } = harness([], {}, [], undefined, [], host)
+    const { agent } = fakeAgent('session-1', project.session)
+    runtime.attach(new FakeScope([agent]))
+
+    await runtime.syncNow()
+    await waitFor(() => runtime.snapshot().projects[0]?.rows[0]?.status === 'active')
+
+    // The mount went through the host, and the row is up with no tool to show
+    // for it: the status, not the tool list, decided.
+    expect(mounts).toEqual(['lite'])
+    expect(runtime.snapshot().projects[0]?.rows[0]?.status).toBe('active')
+  })
+
+  it('reports the cause the client gives instead of a stall', async () => {
+    const project = makeProject({ lite: { url: 'http://127.0.0.1:1/mcp' } })
+    const host = {
+      mount: () => ({
+        ready: Promise.resolve(
+          handle({ state: 'waiting-credentials', lastError: 'input "KEY" is not set' }),
+        ),
+        dispose: async () => undefined,
+      }),
+    }
+    const { runtime } = harness([], {}, [], undefined, [], host)
+    const { agent } = fakeAgent('session-1', project.session)
+    runtime.attach(new FakeScope([agent]))
+    await runtime.syncNow()
+    await waitFor(() => runtime.snapshot().projects[0]?.rows[0]?.status === 'error')
+
+    const row = runtime.snapshot().projects[0]?.rows[0]
+    expect(row?.status).toBe('error')
+    expect(row?.detail).toContain('input "KEY" is not set')
+    expect(row?.detail).not.toContain('no tool appeared')
   })
 })

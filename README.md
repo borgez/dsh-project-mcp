@@ -160,7 +160,7 @@ Plugin config is the `cordis.patch.yml` row (defaults shown):
     inputs: {}             # explicit ${input:NAME} values, e.g. COVERAGE_MCP_ALLOWED_ROOT: /repo
     toolCallTimeoutMs: 60000
     failOnStartupError: false   # true = a dead server fails its mount instead of reconnecting
-    connectTimeoutMs: 60000     # a mount with no tool after this window becomes an error row; 0 disables
+    connectTimeoutMs: 60000     # a mount that never connected after this window becomes an error row; 0 disables
     lazy: false            # mount a session's project when the session appears, not on its first turn
     idleTimeoutMs: 0       # release a session's mounts after this much inactivity; 0 keeps them for the session
     activationWaitMs: 2000 # how long the first step of a turn may wait for a pending mount; 0 never waits
@@ -854,11 +854,23 @@ Errors keep the plugin's envelope and code: `400` for `invalid`, `blocked`,
 A server that never comes up is the one failure a project-scoped mount cannot
 recover from on its own, so it is reported instead of being retried forever.
 
-- **`connecting`** — mounted, no tool yet. Normal while a command boots.
-- **`error` after `connectTimeoutMs`** — the mount produced no `mcp__<name>__*`
-tool inside the window. The row (and a matching `issues[]` entry) then carries a
-facts an operator needs: the server name and how long it has been waiting, its
-endpoint, and the document that declared it.
+- **`active` when the server connected** — a mount is up as soon as the MCP
+client says `connected`, whether or not the server published a tool: a tool list
+is what the model may call, not a liveness probe, and a server that exposes only
+resources is running with nothing to call. Where no connection status is
+available (an older `dsh-mcp-client`), any `mcp__<name>__*` tool the project
+registered counts as the same proof.
+- **`connecting`** — mounted, no proof yet. Normal while a command boots or a
+reconnect is in flight; a reconnect loop is left to the client's own attempt
+budget rather than being called a stall.
+- **`error` with the client's own cause** — the client's terminal states
+(`failed`, a transport `closed`, a missing credential or an authorization the
+server refused) become the row's detail, so the cause is on screen instead of
+being guessed from a timeout.
+- **`error` after `connectTimeoutMs`** — the mount never connected and no tool
+appeared inside the window. The row (and a matching `issues[]` entry) then
+carries the facts an operator needs: the server name and how long it has been
+waiting, its endpoint, and the document that declared it.
 
   ```
   gateway: no tool appeared in 4m 27s

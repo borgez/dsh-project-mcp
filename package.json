@@ -72,7 +72,7 @@
     }
   },
   "dependencies": {
-    "@deepseek-ai/schemastery": "^3.18.4"
+    "@deepseek-ai/schemastery": "^3.20.0"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.2.0",
@@ -90,14 +90,14 @@
     "@deepseek-ai/dsh-mcp-client": "0.3.0-rc.1",
     "@deepseek-ai/dsh-scope": "0.3.0-rc.1",
     "@deepseek-ai/dsh-tools": "0.3.0-rc.1",
-    "@types/node": "^22.20.4",
-    "@types/react": "^18.3.31",
-    "@vitest/coverage-v8": "^5.0.2",
-    "@vitest/ui": "5.0.2",
+    "@types/node": "^22.20.8",
+    "@types/react": "^18.3.32",
+    "@vitest/coverage-v8": "^5.1.2",
+    "@vitest/ui": "5.1.2",
     "react": "^18.3.1",
-    "tsdown": "^0.23.0",
+    "tsdown": "^0.23.10",
     "typescript": "^7.0.2",
     "unrun": "^0.3.1",
-    "vitest": "^5.0.2"
+    "vitest": "^5.1.2"
   }
 }

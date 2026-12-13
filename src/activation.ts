@@ -156,9 +156,9 @@ export const MAX_AUTO_RECENT_CALLS = 16
 /**
  * Minimal structural view of one model-facing tool schema.
  *
- * It is the exact element type of `system-prompt/assemble`'s `tools` list and of
- * `ctx.tools.schemas()`, described locally because `@deepseek-ai/dsh-tools` is a
- * peer this plugin does not import.
+ * It is the model-facing half of a registry entry as `ctx.tools.getAll()`
+ * lists it (the schema fields of a `ToolDefinition`), described locally because
+ * `@deepseek-ai/dsh-tools` is a peer this plugin does not import.
  */
 export interface ToolSchemaLike {
   /** Public registry name, eg `mcp__alpha__run`. */
@@ -1351,11 +1351,12 @@ export interface ActivationWiringOptions {
    * compaction dropped the ones no call backed, or the context tier advanced.
    *
    * A harness whose assembly carries no tool list cannot be filtered from this
-   * module at all (0.2.2 and later: declarations are provider-owned), so the
-   * presentation lives in the caller's own registrations instead — the bridge's
-   * `deferLoading` forwarders. This is the seat that keeps that copy level with
-   * {@link ActivationState}; absent simply means nothing presents the set but the
-   * assembly this module used to rewrite.
+   * module at all (0.2.2 and later: declarations are provider-owned, and DSH 0.3
+   * declares the entries a step's `ToolStep` captured), so the presentation lives
+   * in the caller's own registrations instead — the bridge's forwarders. This is
+   * the seat that keeps that set level with {@link ActivationState}; absent
+   * simply means nothing presents the set but the assembly this module used to
+   * rewrite.
    */
   readonly onOfferedChanged?: () => void
   /** Context-driven state to start from; defaults to an empty state. */
@@ -1458,7 +1459,7 @@ export function installActivation(options: ActivationWiringOptions): () => void 
     tracker.state = next
     options.setAutoState?.(next)
     // The offered set moved, so a presentation that lives outside this assembly —
-    // the bridge's `deferLoading` forwarders — has to follow it.
+    // the bridge's forwarders — has to follow it.
     options.onOfferedChanged?.()
   }
 
@@ -1546,10 +1547,9 @@ export function installActivation(options: ActivationWiringOptions): () => void 
     // the declared schemas are provider-owned, so a listener that rewrote
     // `assembly.tools` would be writing into a field the harness discards — and
     // reading it would throw on every model request. The presentation lives in
-    // the caller's `deferLoading` forwarders instead (`src/bridge.ts`), kept level
-    // through {@link ActivationWiringOptions.onOfferedChanged}; this listener
-    // still drives the context tier and degrades to the rest of the harness's
-    // answer.
+    // the caller's forwarders instead (`src/bridge.ts`), kept level through
+    // {@link ActivationWiringOptions.onOfferedChanged}; this listener still
+    // drives the context tier and degrades to the rest of the harness's answer.
     if (!Array.isArray(result.tools)) {
       if (policy.mode === 'disclosure') advance()
       return result

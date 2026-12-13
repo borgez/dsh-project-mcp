@@ -208,7 +208,7 @@ function harness(
     // whole scope chain merged, nearest scope first, so the definitions a mount
     // published on the project scope are what the session's catalog holds.
     tools: {
-      schemas: (key?: object): ToolSchemaLike[] =>
+      getAll: (key?: object): ToolSchemaLike[] =>
         key === undefined
           ? []
           : chainSchemas(scopes.chainOf(key), (double) => double.tools.schemas()),

@@ -62,10 +62,9 @@ function textOf(section: GuidanceSectionLike | undefined, assembly?: GuidanceAss
   return typeof section.text === 'function' ? section.text(assembly) : section.text
 }
 
-/** One assembly context whose step admitted exactly `names`, for `scope`. */
-function admission(names: Record<string, unknown>, scope: unknown): GuidanceAssemblyLike {
-  const admitted = new Map(Object.entries(names))
-  return { scope, toolSet: { view: (asked) => (asked === scope ? admitted : new Map()) } }
+/** One assembly context whose step declared exactly `names`. */
+function admission(names: Record<string, unknown>): GuidanceAssemblyLike {
+  return { toolStep: { declarations: Object.keys(names).map((name) => ({ name })) } }
 }
 
 describe('buildGuidance', () => {
@@ -97,16 +96,17 @@ describe('buildGuidance', () => {
     expect(text).toContain('callable from the next step')
   })
 
-  it('sends the model through the search when the route cannot declare a tool later', () => {
-    // A hand-declared provider resolves without `toolUpdate`: a deferred tool is
-    // not declared at all there, so the direct-call sentence would promise a call
-    // that answers "unknown tool".
+  it('never promises an exact-name call for a deferred tool', () => {
+    // A deferred name is not registered in this harness, and a model step
+    // declares exactly the entries the registry holds when it is captured, so an
+    // exact-name call would answer "unknown tool". The sentence therefore always
+    // sends the model through the search — on every route, not just one that
+    // cannot add declarations later.
     const text = buildGuidance({
       servers: [server('tglider', { tools: ['search'] })],
       offered: [],
       deferred: ['search'],
       activationEnabled: true,
-      directCalls: false,
     })
 
     expect(text).toContain('On demand right now: search')
@@ -146,8 +146,9 @@ describe('buildGuidance', () => {
     expect(deferred).toContain(
       `On demand right now: ${tools.slice(0, 12).join(', ')} +2 more`,
     )
-    // The direct-call contract is named next to the list.
-    expect(deferred).toContain('`mcp__<server>__<tool>`')
+    // Deferral is a hard gate here, so the line sends the model through the
+    // search rather than promising an exact-name call.
+    expect(deferred).toContain('`mcp_search_tools`')
 
     // A tool that is offered directly is never presented as on demand, and
     // with nothing deferred there is no names line at all.
@@ -596,7 +597,7 @@ function fakeHost(scopes: FakeScopes<FakeAgentCtx>): Context {
   const host = {
     logger: { debug: () => undefined, info: () => undefined, warn: () => undefined },
     tools: {
-      schemas: (agent: AgentLike) => chainSchemas(scopes.chainOf(agent), (ctx) => ctx.schemas()),
+      getAll: (agent: AgentLike) => chainSchemas(scopes.chainOf(agent), (ctx) => ctx.schemas()),
     },
     get: () => undefined,
   }
@@ -643,23 +644,23 @@ function fakeAgent(id: string, cwd: string, ctx: FakeAgentCtx): AgentLike {
 }
 
 describe('admittedNames', () => {
-  it('reports no snapshot instead of an empty admission', () => {
-    // An older host, a bare stub, or an assembly without its scope: there is
-    // nothing to judge by, so the text keeps being built from live state.
+  it('reports no snapshot instead of an empty declaration', () => {
+    // An older host, a bare stub, or an assembly whose step the host did not
+    // capture: there is nothing to judge by, so the text keeps being built from
+    // live state.
     expect(admittedNames()).toBeUndefined()
-    expect(admittedNames({ scope: {} })).toBeUndefined()
-    expect(admittedNames({ toolSet: { view: () => new Map() } })).toBeUndefined()
+    expect(admittedNames({})).toBeUndefined()
+    // A host that handed a step without a declaration is a snapshot with nothing
+    // to judge by, not an empty admission.
+    expect(admittedNames({ toolStep: {} } as unknown as GuidanceAssemblyLike)).toBeUndefined()
   })
 
-  it("reads the admission for the assembly's own scope only", () => {
-    const scope = {}
-    const toolSet = {
-      view: (asked: unknown) =>
-        asked === scope ? new Map([['mcp__alpha__tool', {}]]) : new Map<string, unknown>(),
-    }
-    expect([...(admittedNames({ scope, toolSet }) ?? [])]).toEqual(['mcp__alpha__tool'])
-    // `ResolvedToolSet.view()` admits only the exact requesting agent.
-    expect([...(admittedNames({ scope: {}, toolSet }) ?? [])]).toEqual([])
+  it("reads the entries the assembly's own step declared", () => {
+    const toolStep = { declarations: [{ name: 'mcp__alpha__tool' }] }
+    expect([...(admittedNames({ toolStep }) ?? [])]).toEqual(['mcp__alpha__tool'])
+    // A step that declared nothing admits nothing; the text is then empty of
+    // promises rather than built from live state.
+    expect([...(admittedNames({ toolStep: { declarations: [] } }) ?? [])]).toEqual([])
   })
 })
 
@@ -699,12 +700,12 @@ describe('runtime guidance wiring', () => {
 
     // A step prepared before the mount settled admitted nothing: naming the tool
     // would promise a call that step answers with "unknown tool".
-    expect(textOf(section, admission({}, agent))).not.toContain('On demand right now')
+    expect(textOf(section, admission({}))).not.toContain('On demand right now')
     // The mount bullet is a fact about the server, not a callability promise.
-    expect(textOf(section, admission({}, agent))).toContain('- alpha (stdio, active)')
+    expect(textOf(section, admission({}))).toContain('- alpha (stdio, active)')
 
     // The next step's admission carries the name again, and the line returns.
-    expect(textOf(section, admission({ 'mcp__alpha__tool': {} }, agent))).toContain(
+    expect(textOf(section, admission({ 'mcp__alpha__tool': {} }))).toContain(
       'On demand right now: tool',
     )
 
@@ -734,7 +735,7 @@ describe('runtime guidance wiring', () => {
 
     const section = ctx.systemPrompt.sections.get(GUIDANCE_SECTION_NAME)
     expect(textOf(section)).toContain("Most used in this project's sessions")
-    expect(textOf(section, admission({}, agent))).not.toContain('Most used')
+    expect(textOf(section, admission({}))).not.toContain('Most used')
 
     await runtime.disposeAll()
     store.dispose()

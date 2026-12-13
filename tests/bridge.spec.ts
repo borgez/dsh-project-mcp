@@ -66,15 +66,6 @@ interface FacadeLayer {
 class ToolFacade extends Service {
   private readonly store: ScopedLayers<FacadeLayer>
   private readonly registered: RegisteredTool[] = []
-  /**
-   * Registration-time conditions, by definition identity.
-   *
-   * The harness evaluates a conditional registration's `when` once per model
-   * step and leaves a false tool out of the executor's description and out of
-   * dispatch. The facade mirrors that in `schemas()` and `execute()`, which is
-   * how a test reads "the model does not see it" rather than "a flag is set".
-   */
-  private readonly conditions = new WeakMap<ForwardableDefinition, () => boolean>()
 
   constructor(ctx: Context) {
     super(ctx, 'tools')
@@ -89,14 +80,16 @@ class ToolFacade extends Service {
 
   /**
    * Register a definition in the calling scope's layer.
+   *
+   * Registration is the admission in this harness: a model step declares exactly
+   * the entries the layer holds when the step is captured, so there is no
+   * per-step condition to model — a tool the bridge must not show is simply not
+   * registered.
    * @param definition - schema plus execution to retain.
-   * @param options - registration options; a `when` condition excludes the
-   * definition from the resolved set while it answers false.
    * @returns the exact disposer that removes it.
    */
-  register(definition: unknown, options?: { when?: () => boolean }): () => void {
+  register(definition: unknown): () => void {
     const tool = definition as ForwardableDefinition
-    if (options?.when !== undefined) this.conditions.set(tool, options.when)
     const dispose = this.store.effect(this.ctx, layer => layer.tools.insert(tool.name, tool), {
       label: 'tools.register()',
     })
@@ -148,10 +141,7 @@ class ToolFacade extends Service {
    * @returns one model-facing schema per visible tool.
    */
   schemas(scope?: ScopeKey): { name: string; description: string; parameters: Record<string, unknown> }[] {
-    // A condition is evaluated here, as the executor's description evaluates it
-    // per step: a false registration is registered but not declared.
     return [...this.store.merge(scope, layer => layer.tools).values()]
-      .filter(definition => this.conditions.get(definition)?.() !== false)
       .map(definition => ({
         name: definition.name,
         description: definition.description,
@@ -168,9 +158,6 @@ class ToolFacade extends Service {
   async execute(input: { name: string; arguments: unknown; scope?: ScopeKey }): Promise<unknown> {
     const definition = this.get(input.name, input.scope)
     if (definition === undefined) throw new Error(`unknown tool "${input.name}"`)
-    // A step admits only what its resolved set names; a conditional tool whose
-    // condition answers false never reaches dispatch.
-    if (this.conditions.get(definition)?.() === false) throw new Error(`unknown tool "${input.name}"`)
     return await definition.execute(input.arguments, {} as never)
   }
 }
@@ -490,7 +477,7 @@ describe('F-19 spike: forwarding into a session layer', () => {
     expect(servers.running).toBe(1)
   })
 
-  it('keeps a deferred forwarder out of the model-facing schemas entirely', async () => {
+  it('leaves a deferred forwarder out of the layer entirely', async () => {
     const { root, tools, registry, projectKey, servers, mountedServers } = await scenario()
     const first = await session(root, { roster: 'web' })
     const names = projectToolNames(projectKey, scope => tools.schemas(scope), mountedServers)
@@ -503,12 +490,12 @@ describe('F-19 spike: forwarding into a session layer', () => {
       deferred: name => name === 'mcp__alpha__run',
     })
 
-    // Registered, so the layer keeps the name and a later activation can flip
-    // its condition; not declared, so no provider ever pays for its schema.
-    expect(tools.namesIn(first.key)).toContain('mcp__alpha__run')
+    // Not registered at all, so the layer carries no such name: no provider pays
+    // for its schema, and the model step that declares the layer's entries has no
+    // call to validate against — an exact-name call is an "unknown tool" here,
+    // not only on a route that cannot add declarations later.
+    expect(tools.namesIn(first.key)).not.toContain('mcp__alpha__run')
     expect(tools.schemas(first.key).map(schema => schema.name)).toEqual([])
-    // And not admitted either: the request that does not name a tool cannot
-    // dispatch it.
     await expect(tools.execute({ name: 'mcp__alpha__run', arguments: { q: 'one' }, scope: first.key }))
       .rejects.toThrow('unknown tool "mcp__alpha__run"')
     release()

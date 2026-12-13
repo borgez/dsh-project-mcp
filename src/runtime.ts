@@ -843,14 +843,14 @@ interface AgentState {
    * request (`LlmResolvedModelInfo.toolUpdate`), read from the llm service on
    * `agent/pre-step`.
    *
-   * `undefined` until a route is resolved. `true` lets the presentation hide a
-   * tool behind `deferLoading` — declared, invisible, still callable. `false`
-   * means the harness sends the whole declaration list in the first request of
-   * every series, so a deferred tool is not hidden at all: it costs its schema
-   * and the presentation must not declare it, which is what makes its name
-   * reachable only through the discovery tool. The difference is the difference
-   * between "hidden but callable" and "not there", and only the route decides
-   * which one is even possible.
+   * `undefined` until a route is resolved. `false` means an addition cannot be
+   * appended to the request series that is already open: the harness starts a
+   * fresh series instead, so the declaration list is rebuilt rather than
+   * extended. Deferral no longer consults this answer — since DSH 0.3 a step
+   * declares exactly the entries the registry holds, so an unregistered name is
+   * absent on every route and the discovery tool is the only way in. The answer
+   * still gates the `hiddenTools` mask, where hiding a family the route could
+   * never bring back would be permanent.
    */
   toolUpdate: boolean | undefined
 }
@@ -1588,10 +1588,10 @@ export class ProjectMcpRuntime {
   /**
    * Re-apply the presentation of every session working in one project.
    *
-   * A pin or a mode is read live by the panel and by the guidance, but the
-   * forwarders carry their `deferLoading` flag from the pass that registered
-   * them, so the sessions of that project have to run one — off the caller's
-   * stack, like every other change note.
+   * A pin or a mode is read live by the panel and by the guidance, but which
+   * forwarders exist is the pass that registered them, so the sessions of that
+   * project have to run one — off the caller's stack, like every other change
+   * note.
    * @param projectRoot - the project whose policy just moved.
    */
   private refreshPresentation(projectRoot: string): void {
@@ -1636,8 +1636,7 @@ export class ProjectMcpRuntime {
     if (cached !== undefined && cached.revision === this.foreignRevision) return cached.schemas
     let schemas: ToolSchemaLike[] = []
     try {
-      const tools = this.ctx.tools as { schemas(scope?: object): ToolSchemaLike[] }
-      schemas = tools.schemas()
+      schemas = this.catalogAt()
     } catch (error) {
       // A registry that cannot be read is not a reason to mask something else:
       // the last answer stands rather than being replaced by "nothing".
@@ -1646,6 +1645,31 @@ export class ProjectMcpRuntime {
     }
     this.foreignCache = { revision: this.foreignRevision, schemas }
     return schemas
+  }
+
+  /**
+   * One scope's visible tools, projected onto the model-facing fields this
+   * plugin reads — `name`, `description` and `parameters`.
+   *
+   * The registry lists definitions (`ctx.tools.getAll(scope)`), each carrying
+   * its execution and output contract beside the schema; everything read here
+   * (names, descriptions, argument schemas, their sizes) is the schema half, so
+   * this is the one place that projection is written. A scope key reads that
+   * scope's own layer and its ancestors, which is where a mount registered its
+   * tools; omitted reads the unscoped view, which is the host plane a
+   * `hiddenTools` pattern selects from.
+   * @param scope - viewing scope key; omitted reads the unscoped view.
+   * @returns the visible tools' schema fields, in registry order.
+   */
+  private catalogAt(scope?: object): ToolSchemaLike[] {
+    const tools = this.ctx.tools as {
+      getAll(scope?: object): readonly ToolSchemaLike[]
+    }
+    return tools.getAll(scope).map((definition) => ({
+      name: definition.name,
+      description: definition.description,
+      parameters: definition.parameters,
+    }))
   }
 
   /**
@@ -1899,15 +1923,10 @@ export class ProjectMcpRuntime {
    * {@link surfaceChars} reading the panel and the assembly gate use, so the
    * deferred set and the "hidden" number a panel shows are one decision.
    * @param state - the session whose presentation is being registered.
-   * @returns the names whose forwarders carry `deferLoading`, in registry order.
+   * @returns the names that stay unregistered, in registry order.
    */
   private deferredNamesOf(state: AgentState): readonly string[] {
     if (!(this.config.activationEnabled ?? DEFAULT_ACTIVATION_ENABLED)) return []
-    // A route without tool updates would send a deferred schema anyway (the
-    // harness strips the marker), so "deferred" there means "declared": the
-    // presentation gives way to the forwarder list itself, which carries only
-    // what is offered.
-    if (state.toolUpdate === false) return []
     const policy = this.policyFor(state.projectRoot)
     if (policy.mode === 'direct') return []
     // The home's catalog, read without {@link mountedSchemas}: this runs inside a
@@ -3411,14 +3430,16 @@ export class ProjectMcpRuntime {
     const ctx = this.ctx as unknown as {
       tools: {
         get(name: string, scope?: object): ReturnType<BridgeRegistryLike['get']>
-        schemas(scope?: object): ReturnType<BridgeRegistryLike['schemas']>
       }
     }
     // Bound through the receiver: an extracted `ctx.tools.get` reference would
     // lose the registry's `this`.
     return {
       get: (name, scope) => ctx.tools.get(name, scope),
-      schemas: (scope) => ctx.tools.schemas(scope),
+      // The harness removed its own schema projection in 0.3: `getAll(scope)`
+      // lists definitions, so the bridge's schema view is this plugin's
+      // projection of that listing.
+      schemas: (scope) => this.catalogAt(scope),
     }
   }
 
@@ -3453,15 +3474,10 @@ export class ProjectMcpRuntime {
             (scope) => this.bridgeSchemas(scope),
             servers(),
           )
-          // A route that cannot take declarations after its first request cannot
-          // carry a deferred tool either: the marker would be stripped and the
-          // schema sent. So the forwarder list itself becomes the presentation —
-          // only what the session offers is registered, and the discovery tool is
-          // how the model gets another one for the next step.
-          if (state.toolUpdate === false) {
-            const offered = this.offeredNamesOf(state)
-            return names.filter((name) => offered.has(name))
-          }
+          // Every name is forwarded as the project publishes it; the deferred
+          // subset is left unregistered by `forwardProjectTools`, whatever the
+          // route, because a step declares exactly the entries the registry
+          // holds when it is captured.
           return names
         } catch (error) {
           // A probe that failed says nothing about the project's set: the batch
@@ -3708,8 +3724,8 @@ export class ProjectMcpRuntime {
         // mode or pin stored from the panel applies from the next model step on
         // without re-minting the scope the listener lives in.
         policy: () => this.policyFor(state.projectRoot),
-        // The presentation lives in this session's own forwarders (they carry
-        // `deferLoading`), so every move of the offered set re-applies it there.
+        // The presentation is which forwarders this session's layer holds, so
+        // every move of the offered set re-applies it there.
         // `note` and not `sync`: the pass belongs off the caller's stack, and a
         // burst of activation settles in one queued pass.
         onOfferedChanged: () => {
@@ -3883,7 +3899,7 @@ export class ProjectMcpRuntime {
     const cached = this.catalogs.get(key)
     if (cached !== undefined && cached.revision === this.catalogRevision) return cached.schemas
     try {
-      const schemas = this.ctx.tools.schemas(key)
+      const schemas = this.catalogAt(key)
       // Cached only when something can say the catalog moved (see the field).
       if (this.detachCatalog !== undefined) this.catalogs.set(key, { revision: this.catalogRevision, schemas })
       return schemas
@@ -3957,7 +3973,7 @@ export class ProjectMcpRuntime {
       if (project.projectRoot === state.projectRoot) continue
       let schemas: ToolSchemaLike[]
       try {
-        schemas = this.ctx.tools.schemas(project.key)
+        schemas = this.catalogAt(project.key)
       } catch (error) {
         this.ctx.logger.warn(
           `project-mcp: reading another project's catalog for session ${state.agent.id} failed: ${errorText(error)}`,
@@ -4043,10 +4059,6 @@ export class ProjectMcpRuntime {
         deferred,
         mostUsed,
         activationEnabled,
-        // Where the route cannot declare a tool after the first request, the
-        // names line below must send the model through the search instead of
-        // promising a call that would answer "unknown tool".
-        directCalls: state.toolUpdate !== false,
         // The other plane this plugin masks: a tool another plugin registered
         // is invisible until a search names it, so the section has to say the
         // family exists and how to reach it.

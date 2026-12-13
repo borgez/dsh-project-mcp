@@ -134,7 +134,7 @@ function fakeHost(scopes: FakeScopes<SupervisedCtx>) {
   const host = {
     logger: { debug: () => undefined, info: () => undefined, warn: () => undefined },
     tools: {
-      schemas: (agent: AgentLike) => chainSchemas(scopes.chainOf(agent), (ctx) => ctx.schemas()),
+      getAll: (agent: AgentLike) => chainSchemas(scopes.chainOf(agent), (ctx) => ctx.schemas()),
     },
     get: () => undefined,
   }

@@ -201,7 +201,8 @@ report, not an effect.
 | `off` | **empty** | **everything project** | `false` | the visible minus the project plane (the profile one is untouched) |
 
 The `disclosure` budget is counted over the **session's whole visible MCP surface** — the
-`visible` option (`ctx.tools.schemas(state.agent)`), not only over the plugin's own project mounts
+`visible` option (`ctx.tools.getAll(state.agent)`, projected onto `name`/`description`/`parameters`),
+not only over the plugin's own project mounts
 `available()`. `available()` remains the source of the baseline, the counters, `guidanceText` and
 the per-server rows: it must not be extended, otherwise the usage counters and the guidance line
 would drift.

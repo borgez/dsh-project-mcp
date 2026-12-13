@@ -269,7 +269,7 @@ function runtimeFor(
     // The registry resolves a session's chain: a shared project layer is exactly
     // what this plugin's mounted servers are visible through.
     tools: {
-      schemas: (agent: AgentLike) => chainSchemas(scopes.chainOf(agent), (ctx) => ctx.schemas()),
+      getAll: (agent: AgentLike) => chainSchemas(scopes.chainOf(agent), (ctx) => ctx.schemas()),
     },
     get: () => undefined,
   }

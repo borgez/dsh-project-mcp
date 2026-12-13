@@ -156,22 +156,11 @@ class FakeAgentCtx {
     }
   }
 
-  /**
-   * Registration conditions, by definition identity.
-   *
-   * The harness evaluates a conditional registration's `when` once per model
-   * step and leaves a false tool out of the executor's description and out of
-   * dispatch. The double mirrors that in {@link resolvedNames} and
-   * {@link callTool}, which is how a test reads "the model does not see it".
-   */
-  private readonly conditions = new WeakMap<ToolDefinitionLike, () => boolean>()
-
   readonly tools = {
-    register: (definition: ToolDefinitionLike, options?: { when?: () => boolean }): (() => void) => {
-      if (options?.when !== undefined) this.conditions.set(definition, options.when)
+    register: (definition: ToolDefinitionLike): (() => void) => {
       return this.insert(definition, (definition as unknown as Record<symbol, unknown>)[FORWARDED_TO] !== undefined)
     },
-    schemas: (): ToolSchemaLike[] => this.ownDefinitions(),
+    getAll: (): ToolDefinitionLike[] => this.ownDefinitions(),
     /**
      * Install one mask, as `ctx.tools.restrict()` does. The registry refuses a
      * global context and an unknown name; the double only records what it was
@@ -190,14 +179,13 @@ class FakeAgentCtx {
   }
 
   /**
-   * The names this scope's own layer declares, with every condition evaluated
-   * as the executor's per-step description evaluates it.
-   * @returns the registered names a false condition leaves out.
+   * The names this scope's own layer declares: a model step declares exactly the
+   * entries the registry holds when it is captured, so a registration is the
+   * admission.
+   * @returns the registered names, in registration order.
    */
   resolvedNames(): string[] {
-    return this.ownDefinitions()
-      .filter((definition) => this.conditions.get(definition)?.() !== false)
-      .map((definition) => definition.name)
+    return this.ownDefinitions().map((definition) => definition.name)
   }
 
   /**
@@ -259,9 +247,6 @@ class FakeAgentCtx {
     const forwarded = this.forwarded.get(name)
     const definition = forwarded?.definition ?? this.definitions.get(name)
     if (definition === undefined) throw new Error(`${name} is not registered in this scope`)
-    // A step admits only what its resolved set names; a conditional tool whose
-    // condition answers false never reaches dispatch.
-    if (this.conditions.get(definition)?.() === false) throw new Error(`unknown tool "${name}"`)
     return await definition.execute(args, undefined)
   }
 
@@ -515,16 +500,11 @@ function harness(
     // `mountedSchemas`), which is the project's key for every session — the
     // agent's key when it is its own home no longer exists.
     tools: {
-      schemas: (key?: object) => {
+      getAll: (key?: object) => {
         schemasCalls.count += 1
         // No key is the registry's global view: everything the host plane
         // registered, which is the set a `hiddenTools` pattern selects from.
-        const definitions = key === undefined ? globalTools : [...viewOf(key).values()]
-        return definitions.map((definition) => ({
-          name: definition.name,
-          description: definition.description,
-          parameters: definition.parameters,
-        }))
+        return key === undefined ? globalTools : [...viewOf(key).values()]
       },
     },
     get: (name: string) => {
@@ -795,10 +775,12 @@ describe('ProjectMcpRuntime', () => {
     expect(await scopes.doubleOf(second.agent)?.callTool('mcp__alpha__tool', {})).toEqual({ server: 'alpha' })
   })
 
-  it('keeps a deferred forwarder out of the declared set, and an activation declares it again', async () => {
+  it('leaves a deferred tool unregistered, and an activation registers it', async () => {
     const project = makeProject({ alpha: { command: 'npx' } })
-    // A zero budget defers the whole surface: the schema must leave the model's
-    // tool list, not merely carry a marker one adapter understands.
+    // A zero budget defers the whole surface. Registration is the admission in
+    // this harness — a model step declares exactly the entries the registry
+    // holds — so the only way to keep a schema out of the request is to leave the
+    // forwarder out of the session's layer.
     const { runtime, scopes } = harness([], { activationToolBudgetChars: 0 })
     const { agent } = fakeAgent('session-1', project.session)
     bindScopeParent(agent, { agentPreset: 'standard' })
@@ -807,14 +789,13 @@ describe('ProjectMcpRuntime', () => {
     await runtime.syncNow()
 
     const ctx = scopes.doubleOf(agent)
-    // Registered, so the layer holds the name and activation can declare it
-    // again without a second registration...
-    expect(sessionNames(scopes, agent)).toEqual(['mcp__alpha__tool'])
-    // ...but not declared, and therefore not dispatchable: the request names no
-    // such tool, whatever adapter carries it.
-    expect(ctx?.resolvedNames()).not.toContain('mcp__alpha__tool')
-    await expect(ctx?.callTool('mcp__alpha__tool', {})).rejects.toThrow('unknown tool')
-    // The way back in is declared, and never deferred itself.
+    // Not forwarded at all, so not declared and not dispatchable: an exact-name
+    // call is an "unknown tool" on every route, not only on one that cannot add
+    // declarations later.
+    expect(sessionNames(scopes, agent)).toEqual([])
+    expect(ctx?.forwarded.has('mcp__alpha__tool')).toBe(false)
+    await expect(ctx?.callTool('mcp__alpha__tool', {})).rejects.toThrow('not registered')
+    // The way back in is registered, and never deferred itself.
     expect(ctx?.definitions.has(SEARCH_TOOL_NAME)).toBe(true)
 
     // An activation moves the presentation. The pass is queued, not run on the
@@ -825,12 +806,12 @@ describe('ProjectMcpRuntime', () => {
     expect(await ctx?.callTool('mcp__alpha__tool', {})).toEqual({ server: 'alpha' })
   })
 
-  it('forwards only what it offers on a route that cannot declare a tool later', async () => {
+  it('defers the same way on a route that cannot declare a tool later', async () => {
     const project = makeProject({ alpha: { command: 'npx' } })
-    // A hand-declared provider resolves without `toolUpdate`: the harness sends
-    // the complete declaration list it started with, so a tool declared later
-    // could never be shown — the forwarder list itself has to be the
-    // presentation there.
+    // A hand-declared provider resolves without `toolUpdate`. Deferral no longer
+    // depends on that answer: the name is unregistered either way, so the route
+    // costs a fresh request series after an activation, not a different
+    // presentation.
     const { runtime, scopes } = harness([], { activationToolBudgetChars: 0 }, [], {})
     const { agent } = fakeAgent('session-1', project.session)
     bindScopeParent(agent, { agentPreset: 'standard' })
@@ -840,14 +821,11 @@ describe('ProjectMcpRuntime', () => {
 
     const ctx = scopes.doubleOf(agent)
     const forwarded = (): string[] => [...(ctx?.forwarded.keys() ?? [])]
-    // The mount runs before any step, so the route is still unknown and the
-    // session starts on the condition path: registered, not declared.
-    expect(forwarded()).toEqual(['mcp__alpha__tool'])
-    expect(ctx?.resolvedNames()).not.toContain('mcp__alpha__tool')
+    // The mount runs before any step: the route is still unknown, and the name is
+    // already unregistered.
+    expect(forwarded()).toEqual([])
 
-    // The first step is where the route is learned; the queued pass then drops
-    // the forwarder entirely, because declaration changes cannot reach this
-    // route at all.
+    // Learning the route changes nothing about the presentation.
     await scope.step(agent, { provider: 'litellm', model: 'deepseek/deepseek-v4-flash' })
     await sleep(1)
     expect(forwarded()).toEqual([])

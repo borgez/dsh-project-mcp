@@ -141,22 +141,21 @@ re-entry it causes:
   growing instead of re-arming a zero-delay timer as fast as it runs. A pass that finds the set
   settled clears the delay, and the next overflow starts a fresh chain.
 
-- **A deferred subset is part of the set.** Since DSH 0.2.2 the request's declared schemas are
-  provider-owned (`systemPrompt.tools()`, attached after the `system-prompt/assemble` waterfall),
-  so the plugin's presentation rides these forwarders. Since F-72 the marker is **not** used: a
-  deferred name is registered under a per-step `when` condition (`register(def, { when: () => false })`),
-  which the registry's `resolve()` evaluates before the executor's description and before
-  dispatch, so the schema is absent from the request on **every** route instead of only on an
-  adapter that understands `deferLoading` (only pi-ai drops it; the deepseek adapter sends the
-  schema with an Anthropic-only flag). Activation re-registers the same forwarder with no
-  condition. The runtime recomputes the deferred subset from the offered set (`ActivationState`
-  plus the context window plus pins), which is why `ActivationWiringOptions.onOfferedChanged`
-  exists: an activation, a compaction, an advance and a policy edit each queue one `note`, never
-  a sync on the caller's stack. A batch whose names matched but whose deferred subset moved still
-  re-registers (`ForwardBatch` reads `deferred()` once per pass and compares it with
-  `sameNameSet`) — the condition is per registration, so the pass is what flips it. A hidden
-  forwarder is therefore registered, not admitted: a call by its exact name answers
-  `unknown tool` until the name is activated.
+- **A deferred subset is part of the set — as an absence.** Since DSH 0.2.2 a request's declared
+  schemas are provider-owned, so the plugin's presentation rides these forwarders. In DSH 0.3 the
+  registry itself decides a step's declaration: `ToolStep.capture()` freezes the entries of the
+  scope's selected root, additions take effect in the next step, and a call whose entry the step
+  did not declare fails as `unknown tool`. There is therefore no per-step condition to carry
+  (0.3 removed `register(def, { when })` and `ctx.tools.resolve()`): a deferred name is **left out
+  of the batch entirely**, and registering it is exactly what activates it. The runtime recomputes
+  the deferred subset from the offered set (`ActivationState` plus the context window plus pins),
+  which is why `ActivationWiringOptions.onOfferedChanged` exists: an activation, a compaction, an
+  advance and a policy edit each queue one `note`, never a sync on the caller's stack. A batch
+  whose names matched but whose deferred subset moved still re-registers (`ForwardBatch` reads
+  `deferred()` once per pass and compares it with `sameNameSet`) — that comparison is now the only
+  thing that notices a deferred name crossing the boundary. The deferral is route-independent: an
+  activation reaches a hand-declared route by starting a fresh request series, not by a marker an
+  adapter might strip, and `LlmResolvedModelInfo.toolUpdate` only gates the `hiddenTools` mask.
 
 A set change is always the whole batch: a server that added or removed tools leaves behind
 neither a partial set nor a dead forwarder.
@@ -174,7 +173,9 @@ primitives:
 - one thing is not from the harness — the **registry shell**: `@deepseek-ai/dsh-tools` is a peer
   the plugin does not import (`src/bridge.ts` and `src/activation.ts` describe its surfaces
   structurally), so the facade in the spec repeats the documented
-  `register`/`get(name, scope)`/`schemas(scope)`/`execute` over the real store. The shell must
+  `register`/`get(name, scope)`/`execute`, plus `schemas(scope)` as the test's projection of its
+  own layer onto the model-facing fields (`src/runtime.ts` projects `ctx.tools.getAll(scope)` the
+  same way in production). The shell must
   also repeat **two behaviours** the syncs depend on: throwing on a duplicate name in its own
   layer (`NamedEntries.insert`) and emitting `tools/change` **after** the insert — then the
   `ForwardBatch` barrier is checked by the same event it lives on in prod. `namesIn(scope)` gives

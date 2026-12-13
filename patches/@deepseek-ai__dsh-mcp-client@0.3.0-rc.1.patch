@@ -1,0 +1,96 @@
+diff --git a/lib/types/generation.js b/lib/types/generation.js
+index d9cdeb707545b3e34bf77df1db11b1d0056b4571..5787b13d6cb0e1d53c87e9bf5ea49978ea6f074f 100644
+--- a/lib/types/generation.js
++++ b/lib/types/generation.js
+@@ -88,6 +88,35 @@ export class McpGeneration {
+      * @param reason - error that cancelled callers receive; the first close decides it.
+      * @returns the shared cleanup result, distinguishing transport closure from cleanup failure.
+      */
++    /**
++     * End the server-side session when the transport keeps one.
++     *
++     * A streamable-HTTP MCP server holds a stateful session per `Mcp-Session-Id`
++     * until the client sends DELETE (or the server expires it). Closing the
++     * transport alone only aborts the stream, so an idle unmount of a lazily
++     * mounted server would leak one session per sleep/wake cycle. Best effort
++     * and bounded: a server may refuse termination (405) or be gone already,
++     * and a slow answer must not eat the cleanup budget.
++     */
++    async endSession() {
++        const transport = this.transport;
++        if (typeof transport?.terminateSession !== 'function')
++            return;
++        const budget = Math.min(this.closeTimeoutMs, 1500);
++        let timer;
++        try {
++            await Promise.race([
++                transport.terminateSession(),
++                new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('MCP session termination timed out')), budget); }),
++            ]);
++        }
++        catch {
++            // A server may refuse termination or be gone already; closure still proceeds.
++        }
++        finally {
++            clearTimeout(timer);
++        }
++    }
+     close(reason = new McpLocalError('MCP connection closed', 'MCP_CONNECTION_CLOSED')) {
+         return this.closing ??= this.finish(reason);
+     }
+@@ -95,6 +124,7 @@ export class McpGeneration {
+         this.lifetime.abort(reason);
+         let cleanupError;
+         const work = async () => {
++            await this.endSession();
+             try {
+                 await (this.client.transport === undefined ? this.transport?.close() : this.client.close());
+             }
+diff --git a/src/generation.ts b/src/generation.ts
+index 6832bb8a2f6564ad99378d7a6ad285ea35b489ca..bd4356dfa6ab4a28a9822da36c0681b837911edc 100644
+--- a/src/generation.ts
++++ b/src/generation.ts
+@@ -93,6 +93,35 @@ export class McpGeneration {
+    * @param reason - error that cancelled callers receive; the first close decides it.
+    * @returns the shared cleanup result, distinguishing transport closure from cleanup failure.
+    */
++  /**
++   * End the server-side session when the transport keeps one.
++   *
++   * A streamable-HTTP MCP server holds a stateful session per `Mcp-Session-Id`
++   * until the client sends DELETE (or the server expires it). Closing the
++   * transport alone only aborts the stream, so an idle unmount of a lazily
++   * mounted server would leak one session per sleep/wake cycle. Best effort
++   * and bounded: a server may refuse termination (405) or be gone already,
++   * and a slow answer must not eat the cleanup budget.
++   */
++  private async endSession(): Promise<void> {
++    const transport = this.transport as { terminateSession?: () => Promise<void> } | undefined
++    if (typeof transport?.terminateSession !== 'function') return
++    const budget = Math.min(this.closeTimeoutMs, 1500)
++    let timer: ReturnType<typeof setTimeout> | undefined
++    try {
++      await Promise.race([
++        transport.terminateSession(),
++        new Promise<never>((_, reject) => {
++          timer = setTimeout(() => reject(new Error('MCP session termination timed out')), budget)
++        }),
++      ])
++    } catch {
++      // A server may refuse termination or be gone already; closure still proceeds.
++    } finally {
++      clearTimeout(timer)
++    }
++  }
++
+   close(reason: Error = new McpLocalError('MCP connection closed', 'MCP_CONNECTION_CLOSED')): Promise<McpCloseResult> {
+     return this.closing ??= this.finish(reason)
+   }
+@@ -101,6 +130,7 @@ export class McpGeneration {
+     this.lifetime.abort(reason)
+     let cleanupError: string | undefined
+     const work = async (): Promise<void> => {
++      await this.endSession()
+       try {
+         await (this.client.transport === undefined ? this.transport?.close() : this.client.close())
+       } catch (error) {

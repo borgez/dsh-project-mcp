@@ -52,6 +52,8 @@ describe('parseDocument', () => {
       toolCallTimeoutMs: 60_000,
       closeTimeoutMs: 5000,
       expandTemplates: false,
+      toolLoading: 'eager',
+      catalogDescriptionMaxLength: 160,
       failOnStartupError: false,
     })
   })
@@ -66,6 +68,8 @@ describe('parseDocument', () => {
       toolCallTimeoutMs: 60_000,
       closeTimeoutMs: 5000,
       expandTemplates: false,
+      toolLoading: 'eager',
+      catalogDescriptionMaxLength: 160,
       failOnStartupError: false,
     })
   })

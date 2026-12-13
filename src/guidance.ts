@@ -106,17 +106,6 @@ export interface GuidanceInput {
    * is the most a prompt section should spend on them.
    */
   readonly hiddenPatterns?: readonly string[]
-  /**
-   * Whether a deferred tool can still be called by its exact full name.
-   *
-   * It can on a route that accepts tool declarations after the first request:
-   * the schema is hidden from the model and the registry keeps the tool
-   * admitted, so `mcp__server__tool` executes. On a route without that
-   * capability the tool is simply not declared, and a call by name answers
-   * "unknown tool" — the names line must then send the model through the search
-   * instead of promising the call. Defaults to `true`, the shipped capability.
-   */
-  readonly directCalls?: boolean
 }
 
 /**
@@ -156,7 +145,7 @@ export function buildGuidance(input: GuidanceInput): string {
   if (activationEnabled && hot !== '') tail.push('', hot)
   if (deferred.size > 0) {
     tail.push('', onDemandParagraph(offered.size, deferred.size))
-    tail.push('', hiddenNamesLine(deferred, input.directCalls ?? true))
+    tail.push('', hiddenNamesLine(deferred))
   }
   // The foreign families are not this project's servers, but they cost the same
   // request: name them once, with the one call that brings a member back.
@@ -222,37 +211,34 @@ export interface GuidanceSectionLike {
 }
 
 /**
- * The assembly-context slice this wiring reads: the step's frozen tool
- * admission.
+ * The assembly-context slice this wiring reads: the step's declared entries.
  *
  * `systemPrompt.assemble()` hands sections the same context the step was
- * prepared with, including the `toolSet` that `ctx.tools.resolve()` produced —
- * the definitions admitted for *this* step. Naming a tool in the guidance text
- * while it is absent from that snapshot is the one way the section can promise
- * a call that answers `unknown tool`, so the text is filtered against it.
+ * prepared with, including the `toolStep` it captured — the entries the model
+ * step declared, which are exactly the definitions its calls can execute.
+ * Naming a tool in the guidance text while it is absent from that snapshot is
+ * the one way the section can promise a call that answers `unknown tool`, so
+ * the text is filtered against it.
  * Declared structurally, like every other harness type in this module.
  */
 export interface GuidanceAssemblyLike {
-  /** Scope whose providers participate; `toolSet.view()` admits only this exact key. */
-  readonly scope?: unknown
-  /** Step-owned admission; absent on an older host or a bare test stub. */
-  readonly toolSet?: { view(scope: unknown): ReadonlyMap<string, unknown> }
+  /** The step's captured declaration, absent on an older host or a bare test stub. */
+  readonly toolStep?: { readonly declarations: readonly { readonly name: string }[] }
 }
 
 /**
- * The public tool names this step's admission actually carries.
+ * The public tool names this step actually declared.
  *
  * @param assembly - the section's assembly context, when the host hands one.
  * @returns the admitted names, or `undefined` when there is no snapshot to
  *   judge by — then nothing is filtered and the text is built from live state.
  */
 export function admittedNames(assembly?: GuidanceAssemblyLike): ReadonlySet<string> | undefined {
-  const set = assembly?.toolSet
-  const scope = assembly?.scope
-  // `ResolvedToolSet.view()` admits only the exact requesting agent, so an
-  // assembly without its own scope has no admission this text may compare to.
-  if (set === undefined || scope === undefined) return undefined
-  return new Set(set.view(scope).keys())
+  const declarations = assembly?.toolStep?.declarations
+  // A step's declaration is already the requesting agent's own: the loop
+  // captures it for that Agent, so no scope has to be compared here.
+  if (declarations === undefined) return undefined
+  return new Set(declarations.map((entry) => entry.name))
 }
 
 /** The `systemPrompt` slice the wiring reads (structural view). */
@@ -382,34 +368,23 @@ function serverBullet(server: GuidanceServer): string {
  * only — the model picks the one it needs and runs a single targeted search
  * instead of rephrasing blind guesses.
  *
- * The tail sentence is the one place the route changes the advice. Where the
- * harness can declare a tool after the first request, deferral only trims the
- * request list — the tool stays registered, so a call by its exact full name
- * still executes and the search is how the model reads the description, not a
- * gate. Where it cannot, the tool is not declared at all: the name no longer
- * exists for the turn, and the model has to search first, so promising the
- * direct call there would send it into an "unknown tool" error.
+ * Deferral is a hard gate in this harness: a deferred tool is not registered,
+ * and a model step declares exactly the entries the registry holds when the
+ * step is captured. The name therefore does not exist for the turn, and
+ * promising an exact-name call would send the model into an "unknown tool"
+ * error — so the sentence always sends it through the search instead.
  * @param deferred - names reachable only through the discovery tool right now.
- * @param directCalls - whether an exact-name call still executes (§
- * `GuidanceInput.directCalls`).
  * @returns one line, or an empty string when nothing is deferred.
  */
-function hiddenNamesLine(deferred: ReadonlySet<string>, directCalls: boolean): string {
+function hiddenNamesLine(deferred: ReadonlySet<string>): string {
   const names = [...deferred].sort(compareNames)
   const shown = names.slice(0, MAX_GUIDANCE_HIDDEN_NAMES)
   const hidden = names.length - shown.length
   const list = hidden === 0 ? shown.join(', ') : `${shown.join(', ')} +${hidden} more`
-  if (!directCalls) {
-    return (
-      `On demand right now: ${list} — none of them is in this request, so ask for one with ` +
-      `\`${SEARCH_TOOL_NAME}\` (a keyword or the name) and it becomes callable from the next ` +
-      'step on.'
-    )
-  }
   return (
-    `On demand right now: ${list} — every one of them runs when called by its exact full ` +
-    `name \`mcp__<server>__<tool>\`; search a name with \`${SEARCH_TOOL_NAME}\` first to see ` +
-    'its description and parameters.'
+    `On demand right now: ${list} — none of them is in this request, so ask for one with ` +
+    `\`${SEARCH_TOOL_NAME}\` (a keyword or the name) and it becomes callable from the next ` +
+    'step on.'
   )
 }
 

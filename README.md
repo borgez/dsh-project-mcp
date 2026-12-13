@@ -426,70 +426,56 @@ opens the turn, so the first step of a turn ranks against the previous message
 and the current one takes effect from the next step. Idle pruning, the counter
 baseline, and `mcp_search_tools` are unaffected by this read.
 
-This is presentation, not permission. A tool the model cannot see is still
-callable when the model already knows its name, and the model may call it
-directly; only what is *listed* changes. Nothing is ever unregistered: each
-request gets the registry's own tool list plus the active schemas, deduplicated
-by name, and `activationEnabled: false` turns the whole mechanism off (every
-mounted tool is listed exactly as before, and no search tool is registered).
+This is presentation, and in DSH 0.3 the presentation is the permission. A model
+step declares exactly the entries the registry holds when the step is captured
+(`ToolStep.capture`), and a call the step did not declare fails as `unknown
+tool` — so a deferred tool is not registered at all, and an exact-name call the
+model guesses does **not** execute. That is why the discovery tool is the only
+way in: a search activates the name, and the forwarder is registered for the
+next step. `activationEnabled: false` turns the whole mechanism off (every
+mounted tool is registered exactly as before, and no search tool is registered).
 
-Implementation note — the mechanism depends on which harness runs it, because
-DSH 0.2.2 moved declarations out of the prompt assembly. From 0.2.2 on,
-`system-prompt/assemble` transforms a presentation (`sections`, `contexts`,
-`variables`) and carries **no tool list**: the declared schemas come from
-`systemPrompt.tools()` providers and the harness attaches them after the
-waterfall, so a listener writing into `assembly.tools` writes into a field the
-harness discards. The presentation therefore rides this plugin's own
-registrations: the thin per-session forwarders of the F-19 bridge carry
-`deferLoading`, the harness projects that flag onto the model-facing schema, and
-an adapter that understands it (the shipped `dsh-llm-pi-ai` route) leaves the
-definition out of the wire request while the registry keeps the tool admitted for
-dispatch. That is what keeps the paragraph above true on the new harness: the
-tool is invisible to the model and still callable by its exact full name, and
-nothing is unregistered. `installActivation`'s `onOfferedChanged` is what keeps
-the flags level — a search activation, a compaction boundary, a context advance
-and a policy edit each queue one coalesced bridge pass (`ForwardBatch.note`), and
-a pass re-registers only when the names *or* the deferred subset moved.
+Implementation note — the mechanism rides this plugin's own registrations,
+because since DSH 0.2.2 `system-prompt/assemble` transforms a presentation
+(`sections`, `contexts`, `variables`) and carries **no tool list**. What a model
+step declares is decided by the registry: `ToolStep.capture()` freezes the
+entries of the scope's selected root, a registration made while the model is
+responding takes effect in the **next** step, and a call whose entry the step did
+not declare fails as `unknown tool`. So the presentation is the set of
+forwarders this plugin registers in the session's layer: `installActivation`'s
+`onOfferedChanged` queues one coalesced bridge pass (`ForwardBatch.note`) after a
+search activation, a compaction boundary, a context advance or a policy edit, and
+a pass re-registers the batch only when the names **or** the deferred subset
+moved. A deferred name is left out of that batch entirely (DSH 0.3 has no
+per-step `when` condition any more, and none is needed: an unregistered name is
+an undeclared one).
 
-**The route decides which of the two is even possible.** `deferLoading` only
-hides a schema from a route that accepts tool declarations after its first
-request (`LlmResolvedModelInfo.toolUpdate`, which the adapter reports and which
-only catalog models declare): on a hand-declared provider — a custom
-`llm-pi-ai` route, say — the harness strips the marker and sends the complete
-declaration list, so a "deferred" tool costs its schema and hides nothing. The
-runtime asks the `llm` service once per session route and re-presents on that
-answer: where the capability is absent, the session's forwarders carry **only
-the offered names**, the rest are not registered at all, and `mcp_search_tools`
-is what makes one callable from the next step. The guidance says so in the same
-words — its names line promises an exact-name call only where the tool is still
-registered — and the per-session panel keeps reporting both tiers either way.
-Both lines are also judged against the step's own admission: `systemPrompt`
-hands a section the context its step was prepared with, including the `toolSet`
-`ctx.tools.resolve()` froze, and a tool registered between that snapshot and the
+**What that costs on a route that cannot declare a tool later.** The runtime
+still asks the `llm` service once per session route
+(`LlmResolvedModelInfo.toolUpdate`) and re-presents on the answer, but the
+answer no longer changes *which* names are deferred: deferral is the same
+everywhere, and an activation reaches such a route by starting a fresh request
+series instead of appending to the current one. The answer still gates the
+`hiddenTools` mask (see *Hiding other plugins' tools*), where hiding a family a
+route could never bring back would be permanent.
+
+Both lines are also judged against the step's own declaration: `systemPrompt`
+hands a section the context its step was prepared with, including the `toolStep`
+`ToolStep.capture()` froze, and a tool registered between that snapshot and the
 prompt assembly (a server that just connected) is named by the registry but not
 callable in that step — so the section leaves it out rather than promising a
 call that would answer `unknown tool`.
-The first request of a session is always the wide one: the route is learned on
-the first step, and the pass that follows trims the layer.
 
-On an older harness the same module still rewrites the assembly list, through the
-agent's own `system-prompt/assemble` waterfall, registered *prepended* so it runs
-outermost and sees the list after other presentation plugins (for example
-`dsh-progressive-tools`) filtered it. That listener is contained: if this
-plugin's own work fails, the assembly the rest of the harness produced is
-returned unchanged, so a broken probe can never break a model request; on a
-harness that hands it a presentation without `tools`, it leaves the document
-alone by identity. One
-residual ordering risk remains: a presentation plugin that trims the list to its
-own allowlist and ends up *outside* this listener (it registered its own
-prepended listener later) drops the schemas this plugin added, leaving only the
-tools that plugin allows. What that surfaces looked like is why the discovery
-tool is offered by this listener rather than left to the registry — but it is
-still trimmed in that nesting. A deployment that wants the discovery path in
-spite of it can name `mcp_search_tools` in that plugin's own allowlist (in
-`dsh-progressive-tools` that is `eagerTools`), which makes the tool survive in
-either nesting; the MCP schemas themselves cannot be pinned that way, because
-they are project data, not configuration.
+The module keeps its `system-prompt/assemble` listener — registered *prepended*,
+so it runs outermost — but only as the engine of the context tier and of the
+containment filter: a presentation from this harness carries no tool list, so the
+listener advances the offer and hands the document back by identity. That is
+also why a presentation plugin that trims the list to an allowlist can no longer
+drop the discovery tool: the tool is a registration, not an assembly entry. On a
+harness old enough to hand the listener a `tools` array (this plugin requires
+DSH 0.3.0-rc.1 or newer, so none is shipped) the module still shapes that list,
+and a failure there returns the harness's own assembly unchanged rather than
+breaking a model request.
 
 ### Hiding other plugins' tools (`hiddenTools`)
 

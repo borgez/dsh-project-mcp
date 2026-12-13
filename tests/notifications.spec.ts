@@ -439,7 +439,7 @@ function harness(
       },
     },
     tools: {
-      schemas: (agent: AgentLike) => chainSchemas(scopes.chainOf(agent), (candidate) => candidate.schemas()),
+      getAll: (agent: AgentLike) => chainSchemas(scopes.chainOf(agent), (candidate) => candidate.schemas()),
       // The bridge's registry surface: a forwarded name resolves through the
       // declaring scope's own layer, which this double keeps in `names`.
       get: (name: string, scope?: object) => {

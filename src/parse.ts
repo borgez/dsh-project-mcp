@@ -41,6 +41,21 @@ const MAX_SERVER_NAME_LENGTH = 32
 /** `closeTimeoutMs` of a resolved mcp-client config; the client's own schema default, never overridden here. */
 const MCP_CLOSE_TIMEOUT_MS = 5000
 
+/**
+ * `toolLoading` of a resolved mcp-client config: the client's default, and the
+ * only mode this plugin can rank.
+ *
+ * `eager` publishes every listed tool into the scope the instance was mounted
+ * in, which is the catalogue this plugin's activation layer reads and the set
+ * its forwarding bridge copies into a session. `on-demand` would instead keep
+ * the tools behind a per-instance loader and a per-scope prompt catalog, so the
+ * names this plugin searches, ranks and forwards would not be registered at all.
+ */
+const MCP_TOOL_LOADING = 'eager'
+
+/** `catalogDescriptionMaxLength` of a resolved config; the client's default, unread while loading is eager. */
+const MCP_CATALOG_DESCRIPTION_MAX_LENGTH = 160
+
 /** Severity of a parse diagnostic. */
 export type IssueLevel = 'error' | 'warning'
 
@@ -443,6 +458,8 @@ function buildStdioEntry(
       // This parser expands `${input:…}` itself and hands literals to the
       // client, so the client's own `${credential:…}` templates stay off.
       expandTemplates: false,
+      toolLoading: MCP_TOOL_LOADING,
+      catalogDescriptionMaxLength: MCP_CATALOG_DESCRIPTION_MAX_LENGTH,
       failOnStartupError: ctx.failOnStartupError,
     },
   }
@@ -480,6 +497,8 @@ function buildHttpEntry(
       toolCallTimeoutMs: ctx.toolCallTimeoutMs,
       closeTimeoutMs: MCP_CLOSE_TIMEOUT_MS,
       expandTemplates: false,
+      toolLoading: MCP_TOOL_LOADING,
+      catalogDescriptionMaxLength: MCP_CATALOG_DESCRIPTION_MAX_LENGTH,
       failOnStartupError: ctx.failOnStartupError,
     },
   }

@@ -65,8 +65,9 @@ export interface TextBlockLike {
 /**
  * Minimal structural view of one model-facing tool schema.
  *
- * It is the shape of `ctx.tools.schemas(scope)` entries, described locally
- * because `@deepseek-ai/dsh-tools` is a peer this plugin does not import.
+ * It is the model-facing half of a registered tool definition (`name`,
+ * `description`, `parameters`), described locally because
+ * `@deepseek-ai/dsh-tools` is a peer this plugin does not import.
  */
 export interface BridgeToolSchema {
   /** Public registry name, eg `mcp__alpha__run`. */
@@ -158,12 +159,14 @@ export interface ForwardableDefinition extends BridgeToolSchema {
 
 /**
  * The registry surface the bridge reads: one scoped lookup and one scoped
- * schema probe.
+ * listing, both under a scope key.
  *
- * `get(name, scope)` is the registry's public lookup and `schemas(scope)` its
- * public schema projection (`@deepseek-ai/dsh-tools` `ToolRuntime`); passing the
- * project's scope key reads the project's own layer and its ancestors, which is
- * where the shared instance registered its tools.
+ * `get(name, scope)` is the registry's public lookup and `schemas(scope)` this
+ * plugin's projection of its `getAll(scope)` listing onto the model-facing
+ * fields — the harness removed the schema projection itself in 0.3, so the
+ * default adapter in `src/runtime.ts` does the mapping. Passing the project's
+ * scope key reads the project's own layer and its ancestors, which is where the
+ * shared instance registered its tools.
  */
 export interface BridgeRegistryLike {
   /**
@@ -174,7 +177,7 @@ export interface BridgeRegistryLike {
    */
   get(name: string, scope?: object): ForwardableDefinition | undefined
   /**
-   * Project one scope's visible definitions onto their model-facing schemas.
+   * One scope's visible definitions, projected onto their model-facing fields.
    * @param scope - viewing scope key; omitted reads the global view.
    * @returns one schema per visible tool, in registry order.
    */
@@ -202,12 +205,11 @@ export interface ForwardProjectToolsOptions {
   /** Names to forward, as {@link projectToolNames} resolved them. */
   readonly names: readonly string[]
   /**
-   * Names this pass forwards as deferred, so their schemas stay out of the
-   * model's tool list. Absent defers none, which is what a session with nothing
-   * hidden gets.
+   * Names this pass forwards as deferred: they leave the model's tool list, and
+   * the name works again only after a search presents it. Absent defers none,
+   * which is what a session with nothing hidden gets.
    * @param name - one forwarded name.
-   * @returns whether the forwarder of that name is registered under a `when`
-   * condition that answers false until the name is activated.
+   * @returns whether this pass leaves that name unregistered.
    */
   readonly deferred?: (name: string) => boolean
   /** Registry lookup used to resolve the live project definition per call. */
@@ -280,23 +282,23 @@ export function forwardProjectTools(options: ForwardProjectToolsOptions): () => 
   // plugin that injects `tools`), and a dot-read there throws
   // `cannot get property "tools" without inject`.
   const tools = options.ctx.get('tools') as {
-    register(definition: ForwardableDefinition, options?: { when?: () => boolean }): () => void
+    register(definition: ForwardableDefinition): () => void
   }
   const disposes: (() => void)[] = []
   for (const name of options.names) {
     const project = options.registry.get(name, options.project)
     if (project === undefined) continue
+    // A deferred name is not registered at all. The registry declares to a
+    // model step exactly the entries it holds when the step is captured, so a
+    // registration is the admission: there is no longer a per-step condition
+    // that could keep a registered tool out of the list. Leaving it out is what
+    // keeps it out of the request, and it also means an exact-name call no
+    // longer executes — the search is the only way back in, which is what
+    // `src/guidance.ts` now always tells the model.
+    if (options.deferred?.(name) === true) continue
     try {
-      // A deferred name is registered under a condition that answers false:
-      // the harness evaluates it per model step, so the schema is absent from
-      // the executor's description and from dispatch until the name is
-      // activated — on every route, not only those that understand a deferral
-      // marker. The batch re-registers when the deferred subset moves, so
-      // activation registers the same forwarder with no condition at all.
-      const hidden = options.deferred?.(name) === true
       disposes.push(tools.register(
         forwarder(project, () => options.registry.get(name, options.project)),
-        hidden ? { when: () => false } : undefined,
       ))
     } catch {
       // A duplicate in this session's own layer is the session's own tool: it
@@ -338,13 +340,13 @@ export interface ForwardBatchOptions {
   readonly names: () => readonly string[] | undefined
   /**
    * The names this session presents as deferred — hidden from the model's tool
-   * list while the registry keeps them callable — read once on every pass.
+   * list, and therefore not callable until a search presents them — read once
+   * on every pass.
    *
    * A pass whose names matched but whose deferred set moved still re-registers:
-   * `deferLoading` is baked into the definition at registration, so the flag a
-   * schema carries is exactly the flag its forwarder was registered with.
-   * Absent defers none, which is the presentation of a session with nothing
-   * hidden.
+   * a deferred name is left out of the session's layer entirely, so activating
+   * it is a registration the batch has to perform. Absent defers none, which is
+   * the presentation of a session with nothing hidden.
    * @returns the deferred names, or none.
    */
   readonly deferred?: () => readonly string[]
@@ -352,7 +354,7 @@ export interface ForwardBatchOptions {
    * Register one batch of forwarders over the session's layer, which this call
    * reaches empty-handed: the batch it replaces is released first.
    * @param names - the names to forward, in registry order.
-   * @param deferred - the names of this batch that carry `deferLoading`.
+   * @param deferred - the names of this batch that stay unregistered.
    * @returns the exact releaser that drops the whole batch.
    */
   readonly register: (names: readonly string[], deferred: ReadonlySet<string>) => () => void
@@ -583,8 +585,8 @@ export class ForwardBatch {
     const names = this.options.names()
     if (names === undefined) return
     // A name that enters or leaves the deferred set is a definition change even
-    // when the name set itself is identical: the flag is part of the schema the
-    // registry projects, so a batch registered before the flip would keep
+    // when the name set itself is identical: a deferred name is left out of the
+    // registered batch, so a batch registered before the flip would keep
     // presenting the old answer for every later request.
     const deferred = new Set(this.options.deferred?.() ?? [])
     if (this.#namesIn !== undefined
@@ -666,9 +668,10 @@ export function sameNames(left: readonly string[], right: readonly string[]): bo
  * Whether two deferred-name sets are the same set.
  *
  * The batch short-circuits a pass whose forwarded names did not move, and it
- * must not do that when the *deferred* subset moved instead: the flag rides in
- * the registered definition, so a stale batch presents a stale answer. Order
- * carries no meaning here, hence a set comparison rather than {@link sameNames}.
+ * must not do that when the *deferred* subset moved instead: a deferred name is
+ * unregistered, so the placement of that boundary decides which forwarders the
+ * session's layer holds. Order carries no meaning here, hence a set comparison
+ * rather than {@link sameNames}.
  * @param left - the deferred set of the live batch; `undefined` with no live batch.
  * @param right - the deferred set this pass read.
  * @returns whether the two describe the same names.

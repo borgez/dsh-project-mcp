@@ -142,7 +142,7 @@ function fakeHost(scopes: FakeScopes<FakeAgentCtx>) {
   const host = {
     logger: { debug: () => undefined, info: () => undefined, warn: () => undefined },
     tools: {
-      schemas: (agent: AgentLike) => {
+      getAll: (agent: AgentLike) => {
         counters.schemas += 1
         return chainSchemas(scopes.chainOf(agent), (ctx) => ctx.schemas())
       },
@@ -211,7 +211,7 @@ function applyHost(agent: AgentLike) {
       info: () => undefined,
       warn: (message: string) => warnings.push(message),
     },
-    tools: { schemas: () => [] },
+    tools: { getAll: () => [] },
     get: () => undefined,
     inject: (_deps: string[], callback: (scope: unknown) => void): void => {
       callback({

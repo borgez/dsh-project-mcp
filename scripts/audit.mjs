@@ -146,10 +146,16 @@ function makeHost() {
       calls.registered.set(definition.name, definition)
       return () => calls.registered.delete(definition.name)
     },
-    schemas: () => {
+    // The registry's scoped listing, as the real one answers it since 0.3: full
+    // definitions, projected by the plugin onto the model-facing fields it reads.
+    getAll: () => {
       calls.schemas += 1
-      const synthetic = Array.from({ length: CATALOG }, (_, index) => ({ name: `mcp__fake${index}__tool` }))
-      return synthetic.concat([...calls.registered.keys()].map((name) => ({ name })))
+      const synthetic = Array.from({ length: CATALOG }, (_, index) => ({
+        name: `mcp__fake${index}__tool`,
+        description: '',
+        parameters: {},
+      }))
+      return synthetic.concat([...calls.registered.values()])
     },
     get: (name) => calls.registered.get(name),
   })

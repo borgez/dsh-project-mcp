@@ -392,6 +392,26 @@ function toEntry(
   const record = raw as Record<string, unknown>
   const enabled = record.enabled !== false && record.disabled !== true
 
+  // DSH 0.3 lets one mcp-client instance keep its tools behind a loader
+  // (`toolLoading: 'on-demand'`, `mcp__<server>__load_tools` plus a prompt
+  // catalog). This plugin replaces that per-instance mechanism with its own
+  // per-session one, and it can only do so over the registered surface: an
+  // on-demand instance registers nothing but its loader, so there would be no
+  // names here to rank, offer or forward. The document keeps mounting — the
+  // server works, just eagerly — and this warning is the difference between
+  // "replaced on purpose" and "silently ignored".
+  if (record.toolLoading !== undefined && record.toolLoading !== MCP_TOOL_LOADING) {
+    const requested = String(record.toolLoading)
+    issues.push({
+      source,
+      server: name,
+      level: 'warning',
+      message: `"toolLoading": "${requested}" is ignored — this plugin mounts a project server eagerly so its tools can be ranked and forwarded`,
+      code: 'parse.entry.toolLoadingIgnored',
+      params: { requested, mounted: MCP_TOOL_LOADING },
+    })
+  }
+
   const declared = record.type ?? record.transport
   if (declared !== undefined && typeof declared !== 'string') {
     return fail(name, source, issues, '"type" must be a string', 'parse.entry.badType')

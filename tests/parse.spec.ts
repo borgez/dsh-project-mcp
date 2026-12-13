@@ -58,6 +58,34 @@ describe('parseDocument', () => {
     })
   })
 
+  it('reports the native on-demand mode instead of silently overriding it', () => {
+    // DSH 0.3 keeps a server's tools behind `mcp__<server>__load_tools` when its
+    // config says `on-demand`. This plugin's rollout groups, search and bridge all
+    // read the registered surface, so a mount here is always eager: the entry
+    // still mounts, and the document is told what happened to the field it wrote.
+    const { entries, issues, ok } = document({
+      lite: { url: 'http://127.0.0.1:1/mcp', toolLoading: 'on-demand' },
+    })
+    expect(ok).toBe(true)
+    expect(entries[0]?.config?.toolLoading).toBe('eager')
+    expect(issues).toHaveLength(1)
+    expect(issues[0]).toMatchObject({
+      level: 'warning',
+      server: 'lite',
+      code: 'parse.entry.toolLoadingIgnored',
+      params: { requested: 'on-demand', mounted: 'eager' },
+    })
+    expect(issues[0]?.message).toContain('"toolLoading": "on-demand" is ignored')
+  })
+
+  it('says nothing about an entry that already asks for eager loading', () => {
+    const { entries, issues } = document({
+      lite: { command: 'npx', args: ['-y', 'lite'], toolLoading: 'eager' },
+    })
+    expect(issues).toEqual([])
+    expect(entries[0]?.config?.toolLoading).toBe('eager')
+  })
+
   it('converts a url entry into streamable-http', () => {
     const { entries } = document({ gitea: { url: 'http://localhost:8080/mcp', headers: { Authorization: 'Bearer x' } } })
     expect(entries[0]?.config).toEqual({

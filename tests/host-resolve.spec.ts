@@ -229,10 +229,12 @@ describe('the wire contract of the parse channel', () => {
     collect(document({ one: { command: '${input:NOPE}' } }))
     collect(document({ one: { command: '${NOPE}' } }))
     collect(document({ one: { command: 'uvx', env: { X: '${NOPE}' } } }))
+    // Not malformed — the entry mounts — but the field it wrote cannot apply here.
+    collect(document({ one: { command: 'x', toolLoading: 'on-demand' } }))
     return { issues, entries }
   }
 
-  it('codes all 18 parse-emitted diagnostics, each en template filling back to the message', () => {
+  it('codes all 19 parse-emitted diagnostics, each en template filling back to the message', () => {
     const { issues, entries } = everyDiagnostic()
     const byCode = new Map<string, { params: Record<string, string> | undefined; message: string }>()
     for (const issue of issues) {
@@ -248,6 +250,7 @@ describe('the wire contract of the parse channel', () => {
         'parse.entry.badHeaders',
         'parse.entry.badType',
         'parse.entry.noCommand',
+        'parse.entry.toolLoadingIgnored',
         'parse.entry.notObject',
         'parse.entry.noUrl',
         'parse.entry.typeUnknown',
@@ -283,8 +286,8 @@ describe('the wire contract of the parse channel', () => {
 
   it('ships all three languages for every code the parse channel emits', () => {
     const codes = Object.keys(en).filter((key) => key.startsWith('parse.')) as (keyof typeof en)[]
-    // The 18 parseDocument emissions plus the runtime's multi-document warning.
-    expect(codes).toHaveLength(19)
+    // The 19 parseDocument emissions plus the runtime's multi-document warning.
+    expect(codes).toHaveLength(20)
     for (const code of codes) {
       expect(zh[code].trim()).not.toBe('')
       expect(ru[code].trim()).not.toBe('')

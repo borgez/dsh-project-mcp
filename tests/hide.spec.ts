@@ -91,4 +91,24 @@ describe('hiddenNamesOf', () => {
       offered: NOBODY,
     })).toEqual([])
   })
+
+  it('treats a native on-demand loader like any other host name', () => {
+    // DSH 0.3's `toolLoading: 'on-demand'` gives a server one loader tool,
+    // `mcp__<server>__load_tools`, and keeps its real tools out of the registry
+    // until they are loaded. The loader is a host-plane registration like any
+    // other, so a pattern that selects it hides it — and the catalogue keeps it,
+    // which is the way back: a `mcp_search_tools` call presents the name again.
+    // Special-casing it here would make the pattern contract lie about one name.
+    expect(hiddenNamesOf({
+      available: ['mcp__lite__load_tools', 'mcp__lite__query', 'ego_click'],
+      patterns: ['mcp__lite__*'],
+      offered: NOBODY,
+    })).toEqual(['mcp__lite__load_tools', 'mcp__lite__query'])
+    // A family pattern for another plugin leaves it alone.
+    expect(hiddenNamesOf({
+      available: ['mcp__lite__load_tools'],
+      patterns: ['ego_*'],
+      offered: NOBODY,
+    })).toEqual([])
+  })
 })

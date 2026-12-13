@@ -57,6 +57,7 @@ export type HostCode =
   | 'parse.entry.badCwd'
   | 'parse.entry.noUrl'
   | 'parse.entry.badHeaders'
+  | 'parse.entry.toolLoadingIgnored'
   | 'parse.ref.empty'
   | 'parse.ref.inputUnset'
   | 'parse.ref.varUnset'
@@ -167,6 +168,8 @@ export const en: Record<HostCode, string> = {
   'parse.entry.badEnv': '"env" must be an object of strings',
   // buildStdioEntry: `cwd` present but not a string.
   'parse.entry.badCwd': '"cwd" must be a string',
+  'parse.entry.toolLoadingIgnored':
+    '"toolLoading": "{requested}" is ignored — this plugin mounts a project server eagerly so its tools can be ranked and forwarded',
   // buildHttpEntry: no url to connect to.
   'parse.entry.noUrl': 'http servers require a "url"',
   // buildHttpEntry: `headers` present but not a string map.
@@ -324,6 +327,8 @@ export const zh: Record<HostCode, string> = {
   'parse.entry.badArgs': '"args" 必须是字符串数组',
   'parse.entry.badEnv': '"env" 必须是字符串组成的对象',
   'parse.entry.badCwd': '"cwd" 必须是字符串',
+  'parse.entry.toolLoadingIgnored':
+    '"toolLoading": "{requested}" 将被忽略 — 本插件以 eager 方式挂载项目服务器，以便对其工具排序和转发',
   'parse.entry.noUrl': 'http 服务器需要 "url"',
   'parse.entry.badHeaders': '"headers" 必须是字符串组成的对象',
   'parse.ref.empty': '空的 ${input:} 引用',
@@ -412,6 +417,8 @@ export const ru: Record<HostCode, string> = {
   'parse.entry.badArgs': '"args" должно быть массивом строк',
   'parse.entry.badEnv': '"env" должно быть объектом из строк',
   'parse.entry.badCwd': '"cwd" должно быть строкой',
+  'parse.entry.toolLoadingIgnored':
+    '"toolLoading": "{requested}" игнорируется — плагин монтирует сервер проекта в режиме eager, чтобы ранжировать и пробрасывать его инструменты',
   'parse.entry.noUrl': 'http-серверы требуют "url"',
   'parse.entry.badHeaders': '"headers" должно быть объектом из строк',
   'parse.ref.empty': 'пустая ссылка ${input:}',

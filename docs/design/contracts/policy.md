@@ -125,6 +125,14 @@ to the mode and the pins:
   the context tier ranks what the request already carries, because an offer lifts the mask
   and the family would flash in and out of the request on every step (`Tool added: …` /
   `Tool removed: …`).
+- **What the mask cannot reach.** `restrict` filters **inherited** tools only, so a tool a
+  native on-demand loader registered into an agent's own scope (`toolLoading: 'on-demand'`; the
+  client keeps its loaded tools in a scope keyed by that agent) stays visible to that agent
+  whatever a pattern says — the same exemption this plugin's own registrations enjoy. It is DSH's
+  rule, not a gap to close here: a matched loader name (`mcp__<server>__load_tools`) is masked like
+  any other host name and comes back through `mcp_search_tools`, while the names it loads live
+  outside the mask. v0.3's on-demand mode also cannot run on a mount of this plugin; the mount is
+  always eager and a document asking otherwise is told so by a parse warning.
 
 ## The choice on a `serverName` conflict (F-39)
 

@@ -477,6 +477,53 @@ DSH 0.3.0-rc.1 or newer, so none is shipped) the module still shapes that list,
 and a failure there returns the harness's own assembly unchanged rather than
 breaking a model request.
 
+### DSH 0.3's own on-demand loading (`toolLoading`)
+
+DSH 0.3 ships a second lazy-loading mechanism, inside `mcp-client` itself: a
+server configured with `toolLoading: 'on-demand'` registers one tool,
+`mcp__<serverName>__load_tools`, whose `guidance` renders a prompt catalog
+section `mcp:<serverName>:tools` (each tool's raw name plus the first line of
+its description, capped by `catalogDescriptionMaxLength`). A load call
+registers the selected tools in a scope minted for the **calling agent**, on
+top of the server plugin's own context; a generation swap unregisters the
+loader and every loaded tool and re-registers the still-offered ones on the
+next sync, and `agent/disposed` disposes the whole per-agent scope. Its unit is
+one server, one agent.
+
+This plugin keeps the equivalent unit — one project, one session — at the
+project level, and the two cannot share a mount. Every name this plugin ranks,
+offers or forwards has to be *registered* in the project's scope, and an
+on-demand instance registers nothing but its loader; a mount that went
+on-demand would leave the search, the activation tiers and the forwarding
+bridge looking at an empty surface. So a project server is always mounted
+`toolLoading: 'eager'`, and a document that asks for `on-demand` still mounts
+(the server works, just eagerly) while the parse reports a warning naming the
+field it ignored — replaced on purpose, never silenced.
+
+Nothing here reaches a server this plugin did not mount: its only registry
+writes are the forwarders and the discovery tool in a session's own layer, plus
+the `hiddenTools` mask (`ctx.tools.restrict` on that session's scope), so a
+profile server's own `toolLoading` keeps working untouched. Two consequences of
+living beside it are worth knowing:
+
+- **The mask cannot hide a natively loaded tool.** `restrict` filters inherited
+  tools only, and a loader registers into the agent's own scope — the same rule
+  that keeps this plugin's own registrations visible. A pattern written for one
+  of those names keeps them out of the request only while they are not loaded.
+- **A loader can be masked like any other host name**, and that is deliberate:
+  the masked family stays in the discovery catalogue, so one `mcp_search_tools`
+  call presents the loader again. Special-casing the name would make the
+  pattern contract lie about one entry.
+
+One lifecycle rule is the harness's own, not this plugin's: a model step
+declares exactly the entries the registry held when it was captured, and a name
+that disappears afterwards fails an in-flight call as `unknown tool`. Deferring
+a tool is therefore the same withdrawal a server's generation swap performs.
+Presentation passes here run off the caller's stack for that reason: an
+activation only ever *adds* names inside a step, and the passes that can
+withdraw one (the idle sweep, a compaction, a policy edit) are driven from the
+turn's own boundaries.
+
 ### Hiding other plugins' tools (`hiddenTools`)
 
 A profile can mount plugins whose tools a project never calls — `android_*` from

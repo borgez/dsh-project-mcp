@@ -42,6 +42,7 @@ import {
   logsEmptyState,
   logsPaging,
   mergeLogs,
+  openAuthorizationPage,
   panelSummary,
   persistLogFilter,
   persistLogsClearedAt,
@@ -643,6 +644,82 @@ describe('the server row', () => {
     expect(shortTransport('streamable-http')).toBe('http')
     expect(shortTransport('stdio')).toBe('stdio')
     expect(shortTransport('sse')).toBe('sse')
+  })
+})
+
+describe('OAuth actions on a server row', () => {
+  it('offers Authorize when no attempt runs, then Open and Cancel while waiting', () => {
+    const authorized: string[] = []
+    const cancelled: string[] = []
+    const waiting = resolve(
+      ServersBlock({
+        rows: [
+          {
+            ...row('acme', 'error'),
+            oauth: { credentialKey: 'mcp-client/acme', reason: 'missing' },
+          },
+        ],
+        t,
+        onAuthorize: (server) => authorized.push(server),
+        onAuthorizeCancel: (server) => cancelled.push(server),
+      }),
+    )
+    const authorize = elements(waiting).find(
+      (element) => element.type === 'button' && texts(element).includes('Authorize'),
+    )
+    ;(authorize?.props.onClick as () => void)()
+    expect(authorized).toEqual(['acme'])
+
+    const opened: string[] = []
+    const original = (globalThis as { window?: unknown }).window
+    ;(globalThis as { window?: unknown }).window = { open: (url: string) => opened.push(url) }
+    try {
+      const running = resolve(
+        ServersBlock({
+          rows: [
+            {
+              ...row('acme', 'connecting'),
+              oauth: {
+                credentialKey: 'mcp-client/acme',
+                phase: 'waiting-browser',
+                authorizationUrl: 'https://auth.example.test/authorize?state=1',
+              },
+            },
+          ],
+          t,
+          onAuthorize: (server) => authorized.push(server),
+          onAuthorizeCancel: (server) => cancelled.push(server),
+        }),
+      )
+      const buttons = elements(running).filter((element) => element.type === 'button')
+      const open = buttons.find((element) => texts(element).includes('Open authorization page'))
+      const cancel = buttons.find((element) => texts(element).includes('Cancel'))
+      ;(open?.props.onClick as () => void)()
+      ;(cancel?.props.onClick as () => void)()
+      expect(opened).toEqual(['https://auth.example.test/authorize?state=1'])
+      expect(cancelled).toEqual(['acme'])
+    } finally {
+      ;(globalThis as { window?: unknown }).window = original
+    }
+  })
+
+  it('opens only HTTPS or loopback authorization pages', () => {
+    const opened: string[] = []
+    const original = (globalThis as { window?: unknown }).window
+    ;(globalThis as { window?: unknown }).window = { open: (url: string) => opened.push(url) }
+    try {
+      openAuthorizationPage('https://auth.example.test/start')
+      openAuthorizationPage('http://127.0.0.1:8080/start')
+      openAuthorizationPage('http://auth.example.test/start')
+      openAuthorizationPage('not a url')
+      openAuthorizationPage(undefined)
+      expect(opened).toEqual([
+        'https://auth.example.test/start',
+        'http://127.0.0.1:8080/start',
+      ])
+    } finally {
+      ;(globalThis as { window?: unknown }).window = original
+    }
   })
 })
 

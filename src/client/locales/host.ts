@@ -57,6 +57,11 @@ export type HostCode =
   | 'parse.entry.badCwd'
   | 'parse.entry.noUrl'
   | 'parse.entry.badHeaders'
+  | 'parse.entry.oauthRequiresHttp'
+  | 'parse.entry.oauthWithAuthorization'
+  | 'parse.entry.badOauth'
+  | 'parse.entry.badOauthCredentialKey'
+  | 'parse.entry.badOauthField'
   | 'parse.entry.toolLoadingIgnored'
   | 'parse.ref.empty'
   | 'parse.ref.inputUnset'
@@ -73,6 +78,7 @@ export type HostCode =
   | 'mount.up'
   | 'mount.stalled'
   | 'mount.stalledDetail'
+  | 'mount.authorizationRequired'
   | 'unmounting'
   | 'unmount.reason.operatorRetry'
   | 'unmount.reason.unloading'
@@ -174,6 +180,16 @@ export const en: Record<HostCode, string> = {
   'parse.entry.noUrl': 'http servers require a "url"',
   // buildHttpEntry: `headers` present but not a string map.
   'parse.entry.badHeaders': '"headers" must be an object of strings',
+  // buildStdioEntry: an `oauth` block on a non-HTTP transport.
+  'parse.entry.oauthRequiresHttp': '"oauth" requires a streamable-http server',
+  // buildHttpEntry: an `oauth` block beside an Authorization header.
+  'parse.entry.oauthWithAuthorization': '"oauth" cannot be combined with an Authorization header',
+  // parseOAuth: the block is not an object.
+  'parse.entry.badOauth': '"oauth" must be an object',
+  // parseOAuth: the credential-record address is missing or malformed.
+  'parse.entry.badOauthCredentialKey': '"oauth.credentialKey" must be a string starting with "mcp-client/"',
+  // badOAuthField: one optional OAuth field has the wrong type or range.
+  'parse.entry.badOauthField': '"oauth.{field}" must be {expected}',
   // resolveRef: `${input:}` with no name.
   'parse.ref.empty': 'empty ${input:} reference',
   // resolveRef: an `${input:NAME}` no source answers.
@@ -203,6 +219,8 @@ export const en: Record<HostCode, string> = {
   'mount.stalled': 'no tool appeared in {elapsed}',
   // stallDetail(): the same three facts as mount.failedDetail, for a stall.
   'mount.stalledDetail': '{name}: no tool appeared in {elapsed}\nendpoint: {endpoint}\ndeclared in: {source}',
+  // refreshStatuses(): the client waits for explicit OAuth authorization.
+  'mount.authorizationRequired': '{name}: authorization required — {reason}',
   // logUnmount(): a mount is going away. {reason} is the two-level nesting of
   // one of the unmount.reason.* codes, substituted from reasonCode.
   'unmounting': 'unmounting — {reason} (it ran for {ran})',
@@ -331,6 +349,11 @@ export const zh: Record<HostCode, string> = {
     '"toolLoading": "{requested}" 将被忽略 — 本插件以 eager 方式挂载项目服务器，以便对其工具排序和转发',
   'parse.entry.noUrl': 'http 服务器需要 "url"',
   'parse.entry.badHeaders': '"headers" 必须是字符串组成的对象',
+  'parse.entry.oauthRequiresHttp': '"oauth" 需要 streamable-http 服务器',
+  'parse.entry.oauthWithAuthorization': '"oauth" 不能与 Authorization 头同时配置',
+  'parse.entry.badOauth': '"oauth" 必须是一个对象',
+  'parse.entry.badOauthCredentialKey': '"oauth.credentialKey" 必须是以 "mcp-client/" 开头的字符串',
+  'parse.entry.badOauthField': '"oauth.{field}" 必须是 {expected}',
   'parse.ref.empty': '空的 ${input:} 引用',
   'parse.ref.inputUnset': '输入 "{key}" 未设置（已在插件 inputs、项目 .env、环境和凭据文件中查找）',
   'parse.ref.varUnset': '变量 "{name}" 未设置（已在项目 .env、环境和凭据文件中查找）',
@@ -343,6 +366,7 @@ export const zh: Record<HostCode, string> = {
   'mount.up': '已就绪 — {elapsed} 后工具对会话 {sessionId} 可见',
   'mount.stalled': '{elapsed} 内没有出现任何工具',
   'mount.stalledDetail': '{name}：{elapsed} 内没有出现任何工具\n端点：{endpoint}\n声明于：{source}',
+  'mount.authorizationRequired': '{name}：需要 OAuth 授权 — {reason}',
   'unmounting': '正在卸载 — {reason}（已运行 {ran}）',
   'unmount.reason.operatorRetry': '操作员发起的重试将取代它',
   'unmount.reason.unloading': '插件正在退出',
@@ -421,6 +445,11 @@ export const ru: Record<HostCode, string> = {
     '"toolLoading": "{requested}" игнорируется — плагин монтирует сервер проекта в режиме eager, чтобы ранжировать и пробрасывать его инструменты',
   'parse.entry.noUrl': 'http-серверы требуют "url"',
   'parse.entry.badHeaders': '"headers" должно быть объектом из строк',
+  'parse.entry.oauthRequiresHttp': '"oauth" требует сервер streamable-http',
+  'parse.entry.oauthWithAuthorization': '"oauth" нельзя сочетать с заголовком Authorization',
+  'parse.entry.badOauth': '"oauth" должен быть объектом',
+  'parse.entry.badOauthCredentialKey': '"oauth.credentialKey" должен быть строкой, начинающейся с "mcp-client/"',
+  'parse.entry.badOauthField': '"oauth.{field}" должно быть {expected}',
   'parse.ref.empty': 'пустая ссылка ${input:}',
   'parse.ref.inputUnset':
     'input "{key}" не задан (искали в inputs плагина, в .env проекта, в окружении и в файле учётных данных)',
@@ -438,6 +467,7 @@ export const ru: Record<HostCode, string> = {
   'mount.stalled': 'за {elapsed} не появилось ни одного инструмента',
   'mount.stalledDetail':
     '{name}: за {elapsed} не появилось ни одного инструмента\nэндпоинт: {endpoint}\nобъявлено в: {source}',
+  'mount.authorizationRequired': '{name}: требуется авторизация OAuth — {reason}',
   'unmounting': 'снятие — {reason} (проработал {ran})',
   'unmount.reason.operatorRetry': 'его заменяет повторная попытка оператора',
   'unmount.reason.unloading': 'плагин выгружается',

@@ -286,8 +286,9 @@ describe('the wire contract of the parse channel', () => {
 
   it('ships all three languages for every code the parse channel emits', () => {
     const codes = Object.keys(en).filter((key) => key.startsWith('parse.')) as (keyof typeof en)[]
-    // The 19 parseDocument emissions plus the runtime's multi-document warning.
-    expect(codes).toHaveLength(20)
+    // The 19 original parseDocument emissions, the runtime's multi-document
+    // warning, and the five OAuth parse refusals.
+    expect(codes).toHaveLength(25)
     for (const code of codes) {
       expect(zh[code].trim()).not.toBe('')
       expect(ru[code].trim()).not.toBe('')
@@ -396,8 +397,8 @@ describe('the wire contract of the lifecycle channel', () => {
     const codes = Object.keys(en).filter((key) =>
       /^(mount\.|unmounting$|unmount\.reason\.|idle\.)/.test(key),
     ) as (keyof typeof en)[]
-    // mount.* (8) + unmounting (1) + unmount.reason.* (12) + idle.* (4).
-    expect(codes).toHaveLength(25)
+    // mount.* (9) + unmounting (1) + unmount.reason.* (12) + idle.* (4).
+    expect(codes).toHaveLength(26)
     for (const code of codes) {
       expect(zh[code].trim()).not.toBe('')
       expect(ru[code].trim()).not.toBe('')

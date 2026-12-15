@@ -39,6 +39,29 @@ export type ServerStatus =
   /** The entry or its mount failed; `detail` carries the reason. */
   | 'error'
 
+/** Observable OAuth state of one mounted server, for the panel's Authorize action. */
+export interface ServerOAuth {
+  /** Stable credential-record key of the grant (`mcp-client/<id>`). */
+  readonly credentialKey: string
+  /** Why the client waits for explicit authorization, when it does. */
+  readonly reason?: 'missing' | 'expired' | 'binding' | 'rejected' | 'scope'
+  /** Progress of the current authorization attempt, once one was started. */
+  readonly phase?:
+    | 'starting'
+    | 'waiting-browser'
+    | 'exchanging'
+    | 'committing'
+    | 'authorized'
+    | 'cancelled'
+    | 'failed'
+  /** Page the user opens to consent; present while the attempt waits for the browser. */
+  readonly authorizationUrl?: string
+  /** Redacted failure text of the attempt, when it failed. */
+  readonly lastError?: string
+  /** Identity of the current attempt, for cancelling it. */
+  readonly attemptId?: string
+}
+
 /** One server row of a project snapshot. */
 export interface ServerRow {
   /** `serverName` (the `mcpServers` key, sanitized). */
@@ -51,6 +74,8 @@ export interface ServerRow {
   source?: string
   /** `stdio` or `streamable-http`, when the entry parsed. */
   transport?: 'stdio' | 'streamable-http'
+  /** OAuth grant address and attempt progress, when the entry uses OAuth. */
+  oauth?: ServerOAuth
   /**
    * Failure, stall or conflict explanation. Redacted on purpose: it names the
    * command but never its arguments, and an HTTP endpoint keeps its path but

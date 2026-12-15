@@ -100,6 +100,11 @@ Shows **this session's own rows** (`sessionRowsOf`), not the project's merged vi
   `Retry failed` names none and still retries them all. It is one built button (`retryButton`), not
   three copies of the markup. No other status carries it, and a surface that hands no `onRetry` down
   draws none: a read-only panel offers no dead press;
+* **OAuth action.** A row whose live mount carries `oauth` shows **Authorize** at the right edge
+  (one `POST <prefix>/authorize` naming the project and server); while an attempt is running it
+  shows **Open authorization page** (only when the host published `oauth.authorizationUrl`, which
+  the panel also opens once in a new tab) and **Cancel** (`POST <prefix>/authorizeCancel`). The
+  action is absent from an unmounted declaration and from a surface that hands no handler down.
 * **F-32 — idleness.** On quiet rows (`idle`/`disabled`), when the host published
   `usage[server].lastUsedAt`, a quiet `idle {n}d` / `{n}h` / `{n}m` follows the status word
   (`STYLE.dim`): whole days, hours, otherwise minutes. `active`, `error` and `conflict` do not

@@ -498,6 +498,19 @@ export interface ProjectMcpService {
    */
   retry(projectRoot?: string, server?: string): Promise<void>
   /**
+   * Start explicit OAuth authorization for one mounted project server, or
+   * return its active attempt; the panel opens the published authorization page.
+   * @param projectRoot - project whose shared home owns the mount.
+   * @param server - declared `serverName` of an OAuth entry.
+   */
+  authorize(projectRoot: string, server: string): Promise<void>
+  /**
+   * Cancel the active OAuth attempt of one mounted project server, if any.
+   * @param projectRoot - project whose shared home owns the mount.
+   * @param server - declared `serverName` of an OAuth entry.
+   */
+  cancelAuthorization(projectRoot: string, server: string): Promise<void>
+  /**
    * Watch the picture instead of asking for it: the listener is told the current
    * state at once, then once per change that changes something. Backs the
    * panel's status channel, so an open panel polls nothing.
@@ -582,6 +595,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     syncNow: (projectRoot) => runtime.syncNow(projectRoot),
     syncSoon: (projectRoot) => runtime.syncSoon(projectRoot),
     retry: (projectRoot, server) => runtime.retry(projectRoot, server),
+    authorize: (projectRoot, server) => runtime.authorize(projectRoot, server),
+    cancelAuthorization: (projectRoot, server) => runtime.cancelAuthorization(projectRoot, server),
     release: (agentId) => runtime.release(agentId),
     toolFacts: (projectRoot, sessionId, name) => runtime.toolFactsOf(projectRoot, sessionId, name),
     save: (request) => runtime.saveEntry(request),

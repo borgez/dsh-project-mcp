@@ -366,6 +366,26 @@ export function createRouteHandler(
       await reply(res, () => service.retry(request.projectRoot, request.server), request)
       return
     }
+    if (method === 'POST' && (action === 'authorize' || action === 'authorizeCancel')) {
+      const body = await readJson(req)
+      if (typeof body.projectRoot !== 'string' || body.projectRoot === ''
+        || typeof body.server !== 'string' || body.server === '') {
+        send(res, 400, {
+          ok: false,
+          error: { code: 'invalid', message: `POST ${action} needs a projectRoot and a server` },
+        })
+        return
+      }
+      const request = { projectRoot: body.projectRoot }
+      await reply(
+        res,
+        action === 'authorize'
+          ? () => service.authorize(body.projectRoot as string, body.server as string)
+          : () => service.cancelAuthorization(body.projectRoot as string, body.server as string),
+        request,
+      )
+      return
+    }
     if (method === 'POST' && action === 'release') {
       const body = await readJson(req)
       const sessionId = typeof body.sessionId === 'string' ? body.sessionId : undefined

@@ -22,7 +22,12 @@ import { readFileSync, statSync, watch } from 'node:fs'
 import type { FSWatcher } from 'node:fs'
 import { homedir } from 'node:os'
 import * as mcpClient from '@deepseek-ai/dsh-mcp-client'
-import type { McpConnectionStatus, McpConnectionStatusHandle } from '@deepseek-ai/dsh-mcp-client'
+import type {
+  McpConnectionStatus,
+  McpConnectionStatusHandle,
+  McpOAuthAttemptId,
+  McpOAuthAttemptView,
+} from '@deepseek-ai/dsh-mcp-client'
 import { bindScopeParent, createScope, scopeOf } from '@deepseek-ai/dsh-scope'
 import type { Scope, ScopeParentBinding } from '@deepseek-ai/dsh-scope'
 import type { Context } from '@deepseek-ai/cordis'
@@ -101,6 +106,7 @@ import type {
   ProjectSnapshot,
   PresentationOwner,
   ServerConflict,
+  ServerOAuth,
   ServerRow,
   ServerStatus,
   ServerUsage,
@@ -452,6 +458,19 @@ interface MountFiber {
 interface McpHostLike {
   /** Mount one server below the host and answer its status and teardown. */
   mount(config: unknown): McpInstanceLike
+  /**
+   * Create the explicit OAuth authorization owner of one server, when the
+   * installed MCP client supports it (0.3's `McpClientHost.authorization`).
+   */
+  authorization?(config: unknown, changed: () => void): McpAuthorizationLike
+}
+
+/** The subset of `McpOAuthAuthorization` the runtime drives. */
+interface McpAuthorizationLike {
+  current(): McpOAuthAttemptView | undefined
+  start(): Promise<McpOAuthAttemptView>
+  cancel(id: McpOAuthAttemptId): Promise<void>
+  dispose(): Promise<unknown>
 }
 
 /** One server mounted below the host: its status when activation finishes, and its teardown. */
@@ -631,6 +650,14 @@ interface MountedInstance {
   stalled: boolean
   /** `true` when activation itself failed, so no retry can revive this fiber. */
   failed: boolean
+  /** Credential record address of an OAuth entry, when this mount declares one. */
+  oauthCredentialKey: string | undefined
+  /** Explicit authorization owner of an OAuth mount, created with the mount. */
+  authorization: McpAuthorizationLike | undefined
+  /** Latest authorization attempt view the owner published. */
+  oauthAttempt: McpOAuthAttemptView | undefined
+  /** Disposer of the connection-status observer installed on the mount. */
+  detachStatus: (() => void) | undefined
   /**
    * The in-flight drop of this instance, when one is running. The mount stays in
    * the home's map until the fiber confirms its `serverName` is free, so a
@@ -2315,6 +2342,52 @@ export class ProjectMcpRuntime {
     this.kick(projectRoot)
   }
 
+  /**
+   * Start explicit OAuth authorization for one mounted project server, or
+   * return its active attempt. The authorization page (DCR → consent → PKCE)
+   * is opened by the panel once the attempt publishes its URL.
+   * @param projectRoot - project whose shared home owns the mount.
+   * @param server - declared `serverName` of an OAuth entry.
+   */
+  async authorize(projectRoot: string, server: string): Promise<void> {
+    const mount = this.projects.get(projectRoot)?.mounts.get(server)
+    if (mount === undefined) {
+      throw new Error(`project-mcp: no live mount "${server}" for ${projectRoot}`)
+    }
+    const owner = mount.authorization
+    if (owner === undefined) {
+      throw new Error(`project-mcp: server "${server}" is not configured for OAuth`)
+    }
+    try {
+      mount.oauthAttempt = await owner.start()
+    } catch (error) {
+      mount.oauthAttempt = owner.current()
+      this.announceHome(this.projects.get(projectRoot) as MountHome)
+      throw error
+    }
+    if (this.projects.get(projectRoot)?.mounts.get(server) === mount) {
+      mount.oauthAttempt = owner.current() ?? mount.oauthAttempt
+    }
+    this.announceHome(this.projects.get(projectRoot) as MountHome)
+  }
+
+  /**
+   * Cancel the active OAuth attempt of one mounted project server, if any.
+   * @param projectRoot - project whose shared home owns the mount.
+   * @param server - declared `serverName` of an OAuth entry.
+   */
+  async cancelAuthorization(projectRoot: string, server: string): Promise<void> {
+    const home = this.projects.get(projectRoot)
+    const mount = home?.mounts.get(server)
+    const view = mount?.authorization?.current()
+    if (home === undefined || mount === undefined || mount.authorization === undefined || view === undefined) return
+    await mount.authorization.cancel(view.id)
+    if (home.mounts.get(server) === mount) {
+      mount.oauthAttempt = mount.authorization.current()
+    }
+    this.announceHome(home)
+  }
+
   /** Dispose every mount, scope, watcher and timer owned by this runtime. */
   async disposeAll(): Promise<void> {
     this.disposed = true
@@ -3277,6 +3350,10 @@ export class ProjectMcpRuntime {
       startedAt: Date.now(),
       stalled: false,
       failed: false,
+      oauthCredentialKey: config.transport === 'streamable-http' ? config.oauth?.credentialKey : undefined,
+      authorization: undefined,
+      oauthAttempt: undefined,
+      detachStatus: undefined,
       disposing: undefined,
     }
     home.mounts.set(name, mount)
@@ -3291,6 +3368,19 @@ export class ProjectMcpRuntime {
       }
       const resolved = clientConfig(runtimeConfigOf(config, runtimeName))
       const host = this.hostFor(scope)
+      if (config.transport === 'streamable-http' && config.oauth !== undefined) {
+        if (host?.authorization === undefined) {
+          throw new Error(
+            'OAuth requires an MCP client host with authorization support (McpClientHost.authorization)',
+          )
+        }
+        mount.authorization = host.authorization(resolved, () => {
+          if (home.mounts.get(name) !== mount) return
+          mount.oauthAttempt = mount.authorization?.current()
+          this.announceHome(home)
+        })
+        mount.oauthAttempt = mount.authorization.current()
+      }
       if (host === undefined) mount.fiber = this.mountThroughPlugin(scope, resolved)
       else mount.instance = host.mount(resolved)
       const sharing: CodedText = state.parentLinked
@@ -3367,7 +3457,15 @@ export class ProjectMcpRuntime {
     let host: McpHostLike | undefined = injected
     if (host === undefined && typeof ctor === 'function') {
       try {
-        host = new ctor(scope.ctx)
+        // The profile's global mcp-manager already provides `mcpClientHost` at
+        // the root, and Cordis refuses a second provider in the same isolate.
+        // Give this project's host its own service label so it lives and dies
+        // with the project scope instead of colliding with the manager's fleet.
+        const base = scope.ctx as unknown as { isolate?: (name: string) => Context }
+        const hostCtx = typeof base.isolate === 'function'
+          ? base.isolate('mcpClientHost')
+          : scope.ctx
+        host = new ctor(hostCtx)
       } catch (error) {
         // A composition that already owns this service in the same scope keeps
         // working through the plugin path; the status is what it loses.
@@ -3425,7 +3523,17 @@ export class ProjectMcpRuntime {
       this.announceHome(home)
       return
     }
-    if (outcome.kind === 'settled') mount.statusHandle = outcome.value
+    if (outcome.kind === 'settled') {
+      mount.statusHandle = outcome.value
+      mount.detachStatus?.()
+      // The client publishes every status change (including "authorization
+      // obtained, connecting again"); re-read the rows on the spot instead of
+      // waiting for the next rescan tick.
+      mount.detachStatus = outcome.value.onChange(() => {
+        if (home.mounts.get(mount.name) !== mount) return
+        this.announceHome(home)
+      })
+    }
     this.syncBridgesOf(home)
     this.announceHome(home)
   }
@@ -4383,9 +4491,18 @@ export class ProjectMcpRuntime {
    *   teardown outlasted the wait and the mount kept its fiber.
    */
   private async disposeFiber(mount: MountedInstance): Promise<boolean> {
+    mount.detachStatus?.()
+    mount.detachStatus = undefined
+    const authorization = mount.authorization
     const instance = mount.instance
     if (instance !== undefined) {
-      const outcome = await this.waitFor(`disposal of ${mount.name}`, instance.dispose())
+      const outcome = await this.waitFor(
+        `disposal of ${mount.name}`,
+        Promise.all([
+          instance.dispose(),
+          ...(authorization === undefined ? [] : [authorization.dispose()]),
+        ]),
+      )
       if (outcome.kind === 'timeout') {
         this.ctx.logger.warn(
           `project-mcp: ${mount.name} is still unloading after ${formatSeconds(this.config.connectTimeoutMs)}; it keeps its serverName until a later retry finishes the drop`,
@@ -4396,6 +4513,8 @@ export class ProjectMcpRuntime {
         this.ctx.logger.warn(`project-mcp: disposing ${mount.name} failed: ${errorText(outcome.error)}`)
       }
       mount.instance = undefined
+      mount.authorization = undefined
+      mount.oauthAttempt = undefined
       return true
     }
     const fiber = mount.fiber
@@ -4403,8 +4522,13 @@ export class ProjectMcpRuntime {
     const outcome = await this.waitFor(
       `disposal of ${mount.name}`,
       (async () => {
-        await fiber.dispose()
-        while (fiber.inertia !== undefined) await fiber.inertia
+        await Promise.all([
+          (async () => {
+            await fiber.dispose()
+            while (fiber.inertia !== undefined) await fiber.inertia
+          })(),
+          ...(authorization === undefined ? [] : [authorization.dispose()]),
+        ])
       })(),
     )
     if (outcome.kind === 'timeout') {
@@ -4417,6 +4541,8 @@ export class ProjectMcpRuntime {
       this.ctx.logger.warn(`project-mcp: disposing ${mount.name} failed: ${errorText(outcome.error)}`)
     }
     mount.fiber = undefined
+    mount.authorization = undefined
+    mount.oauthAttempt = undefined
     return true
   }
 
@@ -4448,6 +4574,10 @@ export class ProjectMcpRuntime {
       const hasTools = this.hasTools(state, mount.runtimeName)
       const connection = mount.statusHandle?.current()
       const elapsed = now - mount.startedAt
+      if (connection?.state === 'waiting-authorization') {
+        this.recordAuthorizationWait(mount, connection.reason)
+        continue
+      }
       switch (connectVerdict(connection, hasTools, elapsed, timeout)) {
         case 'active': {
           if (hasTools && mount.status !== 'active') {
@@ -4522,6 +4652,40 @@ export class ProjectMcpRuntime {
         }
       }
     }
+  }
+
+  /**
+   * Record a mount that is alive but waits for an explicit OAuth authorization.
+   * The instance is not marked failed: a committed grant revives it through the
+   * client's own credential notification, and the row then returns to thinking.
+   * @param mount - the waiting mount.
+   * @param reason - why the client has no usable grant.
+   */
+  private recordAuthorizationWait(mount: MountedInstance, reason: string): void {
+    const params = { name: mount.name, reason }
+    const text = `${params.name}: authorization required — ${params.reason}`
+    const unchanged = mount.status === 'error' && mount.detail === text
+    mount.status = 'error'
+    mount.failed = false
+    mount.stalled = false
+    if (unchanged) return
+    mount.detail = text
+    mount.detailCode = 'mount.authorizationRequired'
+    mount.detailParams = params
+    this.logLifecycle({
+      at: Date.now(),
+      level: 'warn',
+      logLevel: 'warn',
+      projectRoot: mount.projectRoot,
+      server: mount.name,
+      message: `authorization required — ${reason}`,
+      code: 'mount.authorizationRequired',
+      params,
+      detail: text,
+      detailCode: 'mount.authorizationRequired',
+      detailParams: params,
+      line: text,
+    })
   }
 
   /**
@@ -5224,6 +5388,7 @@ function decorate(row: ServerRow, mount: MountedInstance | undefined): ServerRow
   // reporting a stale stall — companions included, or a recycled row would
   // keep a code under prose it does not belong to.
   const { detail: _stale, detailCode: _staleCode, detailParams: _staleParams, ...rest } = row
+  const oauth = oauthOf(mount)
   return {
     ...rest,
     status: mount.status,
@@ -5231,6 +5396,27 @@ function decorate(row: ServerRow, mount: MountedInstance | undefined): ServerRow
     ...(mount.detailCode === undefined ? {} : { detailCode: mount.detailCode }),
     ...(mount.detailParams === undefined ? {} : { detailParams: mount.detailParams }),
     ...(mount.transport === undefined ? {} : { transport: mount.transport }),
+    ...(oauth === undefined ? {} : { oauth }),
+  }
+}
+
+/** The client-facing OAuth slice of one mount: reason, attempt progress and URL. */
+function oauthOf(mount: MountedInstance): ServerOAuth | undefined {
+  if (mount.oauthCredentialKey === undefined) return undefined
+  const connection = mount.statusHandle?.current()
+  const reason = connection?.state === 'waiting-authorization' ? connection.reason : undefined
+  const attempt = mount.oauthAttempt
+  return {
+    credentialKey: mount.oauthCredentialKey,
+    ...(reason === undefined ? {} : { reason }),
+    ...(attempt === undefined
+      ? {}
+      : {
+          phase: attempt.phase,
+          attemptId: attempt.id,
+          ...(attempt.authorizationUrl === undefined ? {} : { authorizationUrl: attempt.authorizationUrl }),
+          ...(attempt.lastError === undefined ? {} : { lastError: attempt.lastError }),
+        }),
   }
 }
 

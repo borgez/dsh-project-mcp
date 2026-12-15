@@ -108,6 +108,7 @@ the rest of the document — it surfaces as an `error` row.
 |---|---|
 | `command` / `args` / `env` / `cwd` | `transport: 'stdio'`, `cwd` defaults to the project root |
 | `url` / `headers` | `transport: 'streamable-http'` |
+| `oauth` | `transport: 'streamable-http'` with explicit OAuth instead of a bearer token (see [OAuth servers](#oauth-servers)) |
 | `type: 'stdio' \| 'http' \| 'streamable-http' \| 'sse'` | explicit transport; otherwise inferred from `url` |
 | `enabled: false` / `disabled: true` | row stays visible as `disabled`, never mounted |
 | `serverName` | the `mcpServers` key; must match `[A-Za-z0-9_-]{1,32}`, otherwise it is slugified with a warning |
@@ -119,6 +120,48 @@ the rest of the document — it surfaces as an `error` row.
 `headers`. Secrets stay out of the project document: they live in
 `process.env`, in the project's own `.env` files, or in
 `~/.dsh/.credentials.yaml`.
+
+### OAuth servers
+
+An HTTP entry can authorize through OAuth instead of sending a bearer token.
+Declare the grant's stable credential-record address as `oauth.credentialKey`;
+the entry must not also carry an `Authorization` header:
+
+```jsonc
+{
+  "mcpServers": {
+    "acme": {
+      "type": "http",
+      "url": "https://mcp.example.com/mcp",
+      "oauth": { "credentialKey": "mcp-client/acme" }
+    }
+  }
+}
+```
+
+`oauth` accepts the same fields as `@deepseek-ai/dsh-mcp-client`: required
+`credentialKey` (`mcp-client/<id>`, unique per server) and optional `clientId`
+(omit to let the server's explicit authorization register a public client
+dynamically), `scope`, `requestTimeoutMs` and `authorizationTimeoutMs`. The
+plugin passes them into the mounted MCP client config; secrets never live in the
+document.
+
+Without a saved grant the server waits in `waiting-authorization` and its row
+reads `authorization required — missing`. The server row in the Project MCP
+panel carries **Authorize**: the host starts DSH's explicit authorization, the
+panel opens the consent page it publishes (DCR → consent → PKCE exchange), and
+**Open authorization page** / **Cancel** are available while the attempt runs.
+The browser callback and token exchange are performed by DSH on the Host; a
+committed grant reconnects the same mount automatically and the row returns to
+`active`. A mount that waits for a grant is not marked permanently failed, so a
+later credential still revives it.
+
+This needs a composition with the credentials provider, the authorization
+service and the DSH web server (the Web and Desktop profiles provide all three),
+and an MCP client version that exposes `McpClientHost.authorization`
+(`@deepseek-ai/dsh-mcp-client` ≥ 0.3.0-rc.1). The grant is stored at
+`oauth.credentialKey` in the credentials provider; removing that record (or
+re-authorizing from the row) starts a fresh sign-in.
 
 ### Variables
 
@@ -221,6 +264,7 @@ ctx.get('projectMcp').snapshot()
 // { ready, watchedFiles,
 //   projects: [{ projectRoot, policy, sessionIds, rows, issues, sessions, usage }] }
 // row.status: 'active' | 'connecting' | 'idle' | 'disabled' | 'conflict' | 'error'
+// row.oauth (mounted OAuth server): { credentialKey, reason?, phase?, authorizationUrl?, lastError?, attemptId? }
 // row.entry: the parsed body the editor starts from; row.writeScope / documentRevision
 // sessions: [{ id, rows, issues }] — the same rows split per session
 // policy: { mode, pins } — the project's tool policy, defaulted until it is changed
@@ -228,6 +272,8 @@ ctx.get('projectMcp').snapshot()
 ctx.get('projectMcp').syncNow(root?)  // reconcile and await it; `root` scopes it to one project
 ctx.get('projectMcp').syncSoon(root?)  // same pass, answered at once — the panel's `Sync`
 ctx.get('projectMcp').retry(root?, server?) // drop the failed mounts, then re-mount them in the background; `server` narrows it to one
+ctx.get('projectMcp').authorize(root, server) // start explicit OAuth authorization, or return the active attempt
+ctx.get('projectMcp').cancelAuthorization(root, server) // cancel the running OAuth attempt, if any
 ctx.get('projectMcp').subscribe(change => …) // push: the current SnapshotChange at once, then one per tick that changed anything
 // SnapshotChange: { revision, snapshot } — every frame carries the whole snapshot
 ctx.get('projectMcp').save({ projectRoot, server, document, revision, entry })
@@ -914,6 +960,11 @@ budget rather than being called a stall.
 (`failed`, a transport `closed`, a missing credential or an authorization the
 server refused) become the row's detail, so the cause is on screen instead of
 being guessed from a timeout.
+- **OAuth waiting** — a server with no usable grant is an `error` row with
+  detail code `mount.authorizationRequired` (`<name>: authorization required — <reason>`)
+  and its live `oauth` state; it is not marked permanently failed. The panel's
+  **Authorize** starts explicit authorization, and the client's own status
+  update returns the row to `active` after the grant is saved.
 - **`error` after `connectTimeoutMs`** — the mount never connected and no tool
 appeared inside the window. The row (and a matching `issues[]` entry) then
 carries the facts an operator needs: the server name and how long it has been
@@ -1087,6 +1138,12 @@ would send the PUT unauthenticated and the registry would mask that as a `404`.
   a no-op by design (no remount, no dropped connections).
 - `profileWins` cannot un-mount a profile entry; remove it from
   `cordis.patch.yml` to hand a server over to the project plane.
+- OAuth authorization is offered on the project panel's server row (not through
+  DSH's global Connectors tab or the profile `mcp-manager`, which own the
+  process-wide plane); sign-out is deleting the grant record from the
+  credentials provider. An MCP client without `McpClientHost.authorization`
+  makes an OAuth entry an `error` row instead of mounting it without a way to
+  authorize.
 
 ## Dogfooding
 

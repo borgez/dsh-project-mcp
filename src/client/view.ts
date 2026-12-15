@@ -210,6 +210,12 @@ export const en = {
   retry: 'Retry',
   retryHint: 'Retry this project’s failed mounts now',
   retryServerHint: 'Reconnect this server now',
+  authorize: 'Authorize',
+  authorizeHint: 'Authorize this server with OAuth in your browser',
+  authorizeOpen: 'Open authorization page',
+  authorizeOpenHint: 'Open this server’s authorization page again in your browser',
+  authorizeCancel: 'Cancel',
+  authorizeCancelHint: 'Cancel the running OAuth authorization',
   sessionsSection: 'sessions',
   // The `sessions` section is the project's *disagreement* view: its chip counts
   // the sessions whose own reading differs from the merged rows, not the
@@ -905,6 +911,23 @@ export function routeInit(path: string, body?: unknown): RequestInit {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body ?? {}),
+  }
+}
+
+/** Hosts whose plain-HTTP authorization pages are safe to open, beside every HTTPS page. */
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]'])
+
+/**
+ * Open an OAuth consent page in a new tab when it is HTTPS, or HTTP on a
+ * loopback address. Other values open nothing.
+ * @param url - authorization page URL the host published.
+ */
+export function openAuthorizationPage(url: string | undefined): void {
+  const win = (globalThis as { window?: { open?: (href: string, target: string, features: string) => unknown } }).window
+  if (url === undefined || win?.open === undefined || !URL.canParse(url)) return
+  const parsed = new URL(url)
+  if (parsed.protocol === 'https:' || (parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(parsed.hostname))) {
+    win.open(url, '_blank', 'noopener,noreferrer')
   }
 }
 
@@ -1652,6 +1675,34 @@ export function ProjectMcpPanel(props: {
       void run(ROUTE_ACTIONS.retry, operatorBody(project?.projectRoot, false, server)),
     [project, run],
   )
+  const authorize = useCallback(
+    (server: string): void => {
+      if (project === undefined) return
+      void run(ROUTE_ACTIONS.authorize, { projectRoot: project.projectRoot, server })
+    },
+    [project, run],
+  )
+  const cancelAuthorization = useCallback(
+    (server: string): void => {
+      if (project === undefined) return
+      void run(ROUTE_ACTIONS.authorizeCancel, { projectRoot: project.projectRoot, server })
+    },
+    [project, run],
+  )
+  // Each published consent page opens once, as DSH's own connector account
+  // surface does; the row keeps an explicit Open button for a blocked popup.
+  const [openedAuthorization] = useState(() => new Set<string>())
+  useEffect(() => {
+    if (project === undefined) return
+    for (const row of project.rows) {
+      const url = row.oauth?.authorizationUrl
+      if (url === undefined) continue
+      const key = `${row.name}\u0000${url}`
+      if (openedAuthorization.has(key)) continue
+      openedAuthorization.add(key)
+      openAuthorizationPage(url)
+    }
+  }, [project, openedAuthorization])
   const sync = useCallback(
     (): void => void run(ROUTE_ACTIONS.sync, operatorBody(project?.projectRoot)),
     [project, run],
@@ -1688,6 +1739,8 @@ export function ProjectMcpPanel(props: {
         onForeign,
         onRelease: release,
         onRetry: retry,
+        onAuthorize: authorize,
+        onAuthorizeCancel: cancelAuthorization,
         sessionLogCount: logsSession,
         t,
         hostT: props.hostT,
@@ -1784,6 +1837,10 @@ export interface TabBodyProps {
    * request the errors block's button sends.
    */
   onRetry?: ((server?: string) => void) | undefined
+  /** Start explicit OAuth authorization for one mounted server. */
+  onAuthorize?: ((server: string) => void) | undefined
+  /** Cancel the running OAuth authorization of one mounted server. */
+  onAuthorizeCancel?: ((server: string) => void) | undefined
   onRelease: (sessionId: string) => void
   /** Events of this tab's own session, at the moment the snapshot was taken. */
   sessionLogCount?: number
@@ -1852,6 +1909,8 @@ export function tabBody(props: TabBodyProps): ReactNode {
           t,
           hostT: props.hostT,
           onRetry: props.onRetry,
+          onAuthorize: props.onAuthorize,
+          onAuthorizeCancel: props.onAuthorizeCancel,
           busy: props.busy,
         }),
     // The F-24 disagreement view. The merged project rows are no longer drawn
@@ -3047,6 +3106,10 @@ export function ServersBlock(props: {
    * be pressed where it shows instead of behind the errors disclosure (F-55).
    */
   onRetry?: ((server?: string) => void) | undefined
+  /** Start explicit OAuth authorization for one mounted server. */
+  onAuthorize?: ((server: string) => void) | undefined
+  /** Cancel the running OAuth authorization of one mounted server. */
+  onAuthorizeCancel?: ((server: string) => void) | undefined
   /** `true` while a host action is in flight; the row button goes still with it. */
   busy?: boolean | undefined
 }): ReactNode {
@@ -3078,6 +3141,7 @@ export function ServersBlock(props: {
       // The one job a row here can carry: a failing server gets the project's
       // retry, at the row's right edge, and nothing else does.
       const retry = row.status === 'error' ? props.onRetry : undefined
+      const oauth = oauthActions(row, props, t)
       return h(
         'div',
         {
@@ -3097,10 +3161,77 @@ export function ServersBlock(props: {
         row.transport === undefined
           ? null
           : h('span', { style: STYLE.tag }, shortTransport(row.transport)),
-        retry === undefined ? null : h('span', { style: { flex: 1 } }),
+        retry === undefined && oauth === null ? null : h('span', { style: { flex: 1 } }),
         retryButton(t, retry, props.busy, row.name),
+        oauth,
       )
     }),
+  )
+}
+
+/**
+ * The OAuth action(s) of one server row: Authorize when no attempt runs, or
+ * Open authorization page / Cancel while one does. Only rows whose mount is
+ * live carry `row.oauth`; an unmounted declaration shows no action.
+ */
+function oauthActions(
+  row: ServerRow,
+  props: {
+    onAuthorize?: ((server: string) => void) | undefined
+    onAuthorizeCancel?: ((server: string) => void) | undefined
+    busy?: boolean | undefined
+  },
+  t: Translate,
+): ReactNode | null {
+  const oauth = row.oauth
+  if (oauth === undefined || props.onAuthorize === undefined) return null
+  const active =
+    oauth.phase === 'starting'
+    || oauth.phase === 'waiting-browser'
+    || oauth.phase === 'exchanging'
+    || oauth.phase === 'committing'
+  if (!active) {
+    return h(
+      'button',
+      {
+        key: 'authorize',
+        style: STYLE.button,
+        title: t('authorizeHint'),
+        disabled: props.busy === true,
+        onClick: () => props.onAuthorize?.(row.name),
+      },
+      t('authorize'),
+    )
+  }
+  return h(
+    'span',
+    { key: 'oauth-active', style: { display: 'flex', gap: 6 } },
+    oauth.authorizationUrl === undefined
+      ? null
+      : h(
+          'button',
+          {
+            key: 'open',
+            style: STYLE.button,
+            title: t('authorizeOpenHint'),
+            disabled: props.busy === true,
+            onClick: () => openAuthorizationPage(oauth.authorizationUrl),
+          },
+          t('authorizeOpen'),
+        ),
+    props.onAuthorizeCancel === undefined
+      ? null
+      : h(
+          'button',
+          {
+            key: 'cancel',
+            style: STYLE.button,
+            title: t('authorizeCancelHint'),
+            disabled: props.busy === true,
+            onClick: () => props.onAuthorizeCancel?.(row.name),
+          },
+          t('authorizeCancel'),
+        ),
   )
 }
 

@@ -15,7 +15,7 @@
  */
 
 import { readFileSync } from 'node:fs'
-import type { Config as McpClientConfig } from '@deepseek-ai/dsh-mcp-client'
+import type { Config as McpClientConfig, McpOAuthConfig } from '@deepseek-ai/dsh-mcp-client'
 
 /**
  * `serverName` accepted by mcp-client; anything else cannot own a tool
@@ -438,6 +438,9 @@ function buildStdioEntry(
   issues: ParseIssue[],
   enabled: boolean,
 ): ParsedEntry {
+  if (record.oauth !== undefined) {
+    return fail(name, source, issues, '"oauth" requires a streamable-http server', 'parse.entry.oauthRequiresHttp')
+  }
   const command = record.command
   if (typeof command !== 'string' || command === '') {
     return fail(name, source, issues, 'stdio servers require a "command"', 'parse.entry.noCommand')
@@ -505,6 +508,17 @@ function buildHttpEntry(
   if (!expandedUrl.ok) return fail(name, source, issues, expandedUrl.message, expandedUrl.code, expandedUrl.params)
   const expandedHeaders = expandRecord(headers, ctx)
   if (!expandedHeaders.ok) return fail(name, source, issues, expandedHeaders.message, expandedHeaders.code, expandedHeaders.params)
+  const oauth = parseOAuth(record.oauth, name, source, issues)
+  if (oauth === 'failed') return failFromIssue(name, source, issues)
+  if (oauth !== undefined && Object.keys(expandedHeaders.value).some((key) => key.toLowerCase() === 'authorization')) {
+    return fail(
+      name,
+      source,
+      issues,
+      '"oauth" cannot be combined with an Authorization header',
+      'parse.entry.oauthWithAuthorization',
+    )
+  }
   return {
     name,
     enabled,
@@ -514,6 +528,7 @@ function buildHttpEntry(
       serverName: name,
       url: expandedUrl.value,
       headers: expandedHeaders.value,
+      ...(oauth === undefined ? {} : { oauth }),
       toolCallTimeoutMs: ctx.toolCallTimeoutMs,
       closeTimeoutMs: MCP_CLOSE_TIMEOUT_MS,
       expandTemplates: false,
@@ -521,6 +536,109 @@ function buildHttpEntry(
       catalogDescriptionMaxLength: MCP_CATALOG_DESCRIPTION_MAX_LENGTH,
       failOnStartupError: ctx.failOnStartupError,
     },
+  }
+}
+
+/**
+ * Validate one declared `oauth` block against the mcp-client contract.
+ *
+ * The block is passed through as declared — no defaults are folded in, because
+ * the MCP client applies its own — and any malformed field becomes an entry
+ * error instead of a failed mount later. `undefined` when the entry declares no
+ * OAuth; `'failed'` after recording the diagnostic for {@link failFromIssue}.
+ */
+function parseOAuth(
+  raw: unknown,
+  name: string,
+  source: string,
+  issues: ParseIssue[],
+): McpOAuthConfig | undefined | 'failed' {
+  if (raw === undefined) return undefined
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    issues.push({
+      source,
+      server: name,
+      level: 'error',
+      message: '"oauth" must be an object',
+      code: 'parse.entry.badOauth',
+    })
+    return 'failed'
+  }
+  const record = raw as Record<string, unknown>
+  const credentialKey = record.credentialKey
+  if (
+    typeof credentialKey !== 'string'
+    || !credentialKey.startsWith('mcp-client/')
+    || credentialKey.length <= 'mcp-client/'.length
+  ) {
+    issues.push({
+      source,
+      server: name,
+      level: 'error',
+      message: '"oauth.credentialKey" must be a string starting with "mcp-client/"',
+      code: 'parse.entry.badOauthCredentialKey',
+    })
+    return 'failed'
+  }
+  // The defaults mirror mcp-client's own OAuth schema: the parser hands the
+  // host a resolved config, the same way it fills the client's other defaults.
+  const result: McpOAuthConfig = {
+    credentialKey,
+    requestTimeoutMs: 10_000,
+    authorizationTimeoutMs: 600_000,
+  }
+  if (record.clientId !== undefined) {
+    if (typeof record.clientId !== 'string' || record.clientId.trim() === '') {
+      return badOAuthField(name, source, issues, 'clientId', 'a non-empty string')
+    }
+    result.clientId = record.clientId
+  }
+  if (record.scope !== undefined) {
+    if (typeof record.scope !== 'string') {
+      return badOAuthField(name, source, issues, 'scope', 'a string')
+    }
+    result.scope = record.scope
+  }
+  for (const field of ['requestTimeoutMs', 'authorizationTimeoutMs'] as const) {
+    const value = record[field]
+    if (value === undefined) continue
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > 2_147_483_647) {
+      return badOAuthField(name, source, issues, field, 'a positive integer')
+    }
+    result[field] = value
+  }
+  return result
+}
+
+/** Record one malformed OAuth field and mark the block failed. */
+function badOAuthField(
+  name: string,
+  source: string,
+  issues: ParseIssue[],
+  field: string,
+  expected: string,
+): 'failed' {
+  issues.push({
+    source,
+    server: name,
+    level: 'error',
+    message: `"oauth.${field}" must be ${expected}`,
+    code: 'parse.entry.badOauthField',
+    params: { field, expected },
+  })
+  return 'failed'
+}
+
+/** Turn the diagnostic {@link parseOAuth} just recorded into a failed entry. */
+function failFromIssue(name: string, source: string, issues: ParseIssue[]): ParsedEntry {
+  const issue = issues[issues.length - 1] as ParseIssue
+  return {
+    name,
+    enabled: false,
+    source,
+    error: issue.message,
+    ...(issue.code === undefined ? {} : { errorCode: issue.code }),
+    ...(issue.params === undefined ? {} : { errorParams: issue.params }),
   }
 }
 

@@ -45,6 +45,7 @@ The order for a newcomer: this file → `mockups/harness.html` (see it) → `con
 | The source of values | Every drawn element has a host field; there are no invented numbers (`src/client/demo.ts` was deleted in wave 4) | `contracts/surfaces.md` §8 |
 | The product's surfaces | The map of the surfaces and their boundaries: the tab, the drawer, the settings page, the editor | `contracts/surfaces.md` |
 | Writing and policy | The write boundaries — where and how; the project mode, the pins and the choice on a `serverName` conflict — the state and the rules | `contracts/write-path.md`, `contracts/policy.md` |
+| OAuth server action (F-78) | An OAuth entry uses `oauth.credentialKey` instead of a bearer header; its waiting row shows **Authorize**, then **Open authorization page** / **Cancel** while DSH's explicit authorization runs, and the same mount returns to `active` after the grant commits | `contracts/surfaces.md` §1.3, `README.md` § OAuth servers |
 
 ## 3. How this is checked
 

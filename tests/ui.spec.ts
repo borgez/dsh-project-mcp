@@ -51,6 +51,12 @@ function fakeService(overrides: Partial<ProjectMcpService> = {}) {
       const scope = projectRoot === undefined ? 'retry' : `retry:${projectRoot}`
       calls.push(server === undefined ? scope : `${scope}#${server}`)
     },
+    authorize: async (projectRoot, server) => {
+      calls.push(`authorize:${projectRoot}#${server}`)
+    },
+    cancelAuthorization: async (projectRoot, server) => {
+      calls.push(`cancelAuthorization:${projectRoot}#${server}`)
+    },
     release: async (agentId) => {
       calls.push(`release:${agentId ?? 'all'}`)
     },
@@ -255,6 +261,40 @@ describe('panel routes', () => {
 
     expect(calls).toEqual(['syncSoon'])
     expect(captured.body?.value).toEqual(SNAPSHOT)
+  })
+
+  it('routes OAuth authorize and cancel to the service scoped to the project', async () => {
+    const { service, calls } = fakeService({ snapshot: () => TWO_PROJECTS })
+    const handler = createRouteHandler(service)
+
+    const authorized = await call(handler, 'POST', `${ROUTE_PREFIX}/authorize`, {
+      projectRoot: '/tmp/repo',
+      server: 'acme',
+    })
+    const cancelled = await call(handler, 'POST', `${ROUTE_PREFIX}/authorizeCancel`, {
+      projectRoot: '/tmp/repo',
+      server: 'acme',
+    })
+
+    expect(authorized.status).toBe(200)
+    expect(authorized.body?.ok).toBe(true)
+    expect(cancelled.status).toBe(200)
+    expect(calls).toEqual([
+      'authorize:/tmp/repo#acme',
+      'cancelAuthorization:/tmp/repo#acme',
+    ])
+  })
+
+  it('refuses an authorize body without a project and server', async () => {
+    const { service, calls } = fakeService()
+    const handler = createRouteHandler(service)
+
+    for (const body of [{}, { projectRoot: '/tmp/repo' }, { server: 'acme' }]) {
+      const captured = await call(handler, 'POST', `${ROUTE_PREFIX}/authorize`, body)
+      expect(captured.status).toBe(400)
+      expect(captured.body?.error?.code).toBe('invalid')
+    }
+    expect(calls).toEqual([])
   })
 
   it('opens a stream on the current picture, then writes one frame per change', async () => {

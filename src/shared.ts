@@ -29,6 +29,10 @@ export const ROUTE_ACTIONS = {
   sync: 'sync',
   /** `POST`: drop this project's failed mounts and re-mount them; answers once they are dropped. */
   retry: 'retry',
+  /** `POST`: start explicit OAuth authorization for one mounted project server. */
+  authorize: 'authorize',
+  /** `POST`: cancel the active OAuth authorization attempt of one mounted project server. */
+  authorizeCancel: 'authorizeCancel',
   /** `GET`: the status channel — one pushed frame per change, held open. */
   events: 'events',
   /** `GET`: one page of a project's log ring, oldest first, for "show older". */

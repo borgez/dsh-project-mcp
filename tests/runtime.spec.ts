@@ -1,9 +1,10 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Context } from '@deepseek-ai/cordis'
-import { bindScopeParent } from '@deepseek-ai/dsh-scope'
-import type { McpConnectionStatus } from '@deepseek-ai/dsh-mcp-client'
+import { Context } from '@deepseek-ai/cordis'
+import { bindScopeParent, createScope } from '@deepseek-ai/dsh-scope'
+import { McpClientHost } from '@deepseek-ai/dsh-mcp-client'
+import type { McpConnectionStatus, McpOAuthAttemptView } from '@deepseek-ai/dsh-mcp-client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SEARCH_TOOL_NAME } from '../src/activation.ts'
 import { PolicyStore } from '../src/policy.ts'
@@ -3316,5 +3317,184 @@ describe('connect status', () => {
     expect(row?.status).toBe('error')
     expect(row?.detail).toContain('input "KEY" is not set')
     expect(row?.detail).not.toContain('no tool appeared')
+  })
+})
+
+describe('OAuth servers', () => {
+  const url = 'https://api.example.test/public/mcp'
+
+  /** A status handle whose state a test drives, as mcp-client publishes it. */
+  function liveStatus(initial: McpConnectionStatus) {
+    let status = initial
+    const listeners = new Set<(next: McpConnectionStatus) => void>()
+    return {
+      handle: {
+        current: () => status,
+        closure: () => ({ closeConfirmed: true }),
+        onChange: (callback: (next: McpConnectionStatus) => void) => {
+          listeners.add(callback)
+          return () => {
+            listeners.delete(callback)
+          }
+        },
+        registers: () => false,
+      },
+      set(next: McpConnectionStatus): void {
+        status = next
+        for (const listener of [...listeners]) listener(next)
+      },
+    }
+  }
+
+  it('reports waiting-authorization, authorizes explicitly, and recovers to active', async () => {
+    const project = makeProject({
+      acme: { type: 'http', url, oauth: { credentialKey: 'mcp-client/acme' } },
+    })
+    const connection = liveStatus({ state: 'waiting-authorization', reason: 'missing', lastError: 'no grant' })
+    let changed: (() => void) | undefined
+    let ownerDisposed = false
+    let mountDisposed = false
+    const attempt: McpOAuthAttemptView = {
+      id: 'attempt-1' as McpOAuthAttemptView['id'],
+      phase: 'waiting-browser',
+      authorizationUrl: 'https://dev.example.test/authorize?state=1',
+    }
+    const owner = {
+      current: () => attempt,
+      start: async () => {
+        changed?.()
+        connection.set({ state: 'connected', toolCount: 1, connectedAt: Date.now() })
+        return attempt
+      },
+      cancel: async () => undefined,
+      dispose: async () => {
+        ownerDisposed = true
+        return { closeConfirmed: true }
+      },
+    }
+    const host = {
+      mount: () => ({
+        ready: Promise.resolve(connection.handle),
+        dispose: async () => {
+          mountDisposed = true
+        },
+      }),
+      authorization: (_config: unknown, onChanged: () => void) => {
+        changed = onChanged
+        return owner
+      },
+    }
+    const { runtime } = harness([], {}, [], undefined, [], host)
+    const { agent } = fakeAgent('session-1', project.session)
+    runtime.attach(new FakeScope([agent]))
+    await runtime.syncNow()
+    await waitFor(() => runtime.snapshot().projects[0]?.rows[0]?.status === 'error')
+
+    const waiting = runtime.snapshot().projects[0]?.rows[0]
+    expect(waiting?.detailCode).toBe('mount.authorizationRequired')
+    expect(waiting?.detailParams).toEqual({ name: 'acme', reason: 'missing' })
+    expect(waiting?.detail).toBe('acme: authorization required — missing')
+    expect(waiting?.oauth).toMatchObject({
+      credentialKey: 'mcp-client/acme',
+      reason: 'missing',
+      phase: 'waiting-browser',
+      authorizationUrl: attempt.authorizationUrl,
+      attemptId: attempt.id,
+    })
+
+    await runtime.authorize(project.root, 'acme')
+    const authorized = runtime.snapshot().projects[0]?.rows[0]
+    expect(authorized?.status).toBe('active')
+    expect(authorized?.oauth?.phase).toBe('waiting-browser')
+
+    await runtime.disposeAll()
+    expect(ownerDisposed).toBe(true)
+    expect(mountDisposed).toBe(true)
+  })
+
+  it('cancels the active attempt and refuses unknown or non-OAuth mounts', async () => {
+    const project = makeProject({
+      acme: { type: 'http', url, oauth: { credentialKey: 'mcp-client/acme' } },
+      plain: { url },
+    })
+    const connection = liveStatus({ state: 'waiting-authorization', reason: 'missing', lastError: 'no grant' })
+    const attempt: McpOAuthAttemptView = {
+      id: 'attempt-2' as McpOAuthAttemptView['id'],
+      phase: 'waiting-browser',
+      authorizationUrl: 'https://dev.example.test/authorize?state=2',
+    }
+    const cancelled: string[] = []
+    const owner = {
+      current: () => attempt,
+      start: async () => attempt,
+      cancel: async (id: string) => {
+        cancelled.push(id)
+      },
+      dispose: async () => ({ closeConfirmed: true }),
+    }
+    const host = {
+      mount: (config: { serverName: string }) => {
+        const status = config.serverName === 'acme'
+          ? connection.handle
+          : liveStatus({ state: 'connected', toolCount: 0, connectedAt: Date.now() }).handle
+        return { ready: Promise.resolve(status), dispose: async () => undefined }
+      },
+      authorization: () => owner,
+    }
+    const { runtime } = harness([], {}, [], undefined, [], host)
+    const { agent } = fakeAgent('session-1', project.session)
+    runtime.attach(new FakeScope([agent]))
+    await runtime.syncNow()
+    await waitFor(() => runtime.snapshot().projects[0]?.rows[0]?.status === 'error')
+
+    // Start without a status change, then cancel the published attempt id.
+    await runtime.authorize(project.root, 'acme')
+    await runtime.cancelAuthorization(project.root, 'acme')
+    expect(cancelled).toEqual(['attempt-2'])
+    // No attempt exists for a plain HTTP server or an unknown name.
+    await runtime.cancelAuthorization(project.root, 'plain')
+    await runtime.cancelAuthorization(project.root, 'absent')
+    await expect(runtime.authorize(project.root, 'plain')).rejects.toThrow('not configured for OAuth')
+    await expect(runtime.authorize(project.root, 'absent')).rejects.toThrow('no live mount')
+  })
+
+  it('fails a mount when the client host cannot authorize OAuth', async () => {
+    const project = makeProject({
+      acme: { type: 'http', url, oauth: { credentialKey: 'mcp-client/acme' } },
+    })
+    const host = {
+      mount: () => ({
+        ready: Promise.resolve(liveStatus({ state: 'connected', toolCount: 0, connectedAt: 0 }).handle),
+        dispose: async () => undefined,
+      }),
+    }
+    const { runtime } = harness([], {}, [], undefined, [], host)
+    const { agent } = fakeAgent('session-1', project.session)
+    runtime.attach(new FakeScope([agent]))
+    await runtime.syncNow()
+    await waitFor(() => runtime.snapshot().projects[0]?.rows[0]?.status === 'error')
+    expect(runtime.snapshot().projects[0]?.rows[0]?.detail).toContain('McpClientHost.authorization')
+  })
+
+  it('creates its own host even when the root profile already provides mcpClientHost', async () => {
+    const root = new Context()
+    await root.plugin({
+      name: 'test-root-mcp-host',
+      apply: (ctx: Context) => {
+        new McpClientHost(ctx)
+      },
+    })
+    const scope = createScope(root, { projectRoot: '/tmp/oauth-sibling-host' })
+    const runtime = new ProjectMcpRuntime(root, config(), {})
+    const host = (
+      runtime as unknown as {
+        hostFor(scope: unknown): { authorization?: unknown } | undefined
+      }
+    ).hostFor(scope)
+
+    expect(host).toBeDefined()
+    expect(typeof host?.authorization).toBe('function')
+    await runtime.disposeAll()
+    await scope.dispose()
   })
 })

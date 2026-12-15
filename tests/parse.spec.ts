@@ -414,3 +414,90 @@ describe('referencesCredentials', () => {
     expect(referencesCredentials('${input:}', context)).toBe(false)
   })
 })
+
+describe('OAuth entries', () => {
+  const url = 'https://api.example.test/public/mcp'
+
+  it('passes an oauth block through with the client defaults', () => {
+    const { entries, issues } = document({
+      acme: { type: 'http', url, oauth: { credentialKey: 'mcp-client/acme' } },
+    })
+    expect(issues).toEqual([])
+    expect(entries[0]?.config).toEqual({
+      transport: 'streamable-http',
+      serverName: 'acme',
+      url,
+      headers: {},
+      oauth: {
+        credentialKey: 'mcp-client/acme',
+        requestTimeoutMs: 10_000,
+        authorizationTimeoutMs: 600_000,
+      },
+      toolCallTimeoutMs: 60_000,
+      closeTimeoutMs: 5000,
+      expandTemplates: false,
+      toolLoading: 'eager',
+      catalogDescriptionMaxLength: 160,
+      failOnStartupError: false,
+    })
+  })
+
+  it('keeps clientId, scope and timeout overrides', () => {
+    const { entries, issues } = document({
+      acme: {
+        url,
+        oauth: {
+          credentialKey: 'mcp-client/acme',
+          clientId: 'public-client',
+          scope: 'mcp:tools',
+          requestTimeoutMs: 1234,
+          authorizationTimeoutMs: 5678,
+        },
+      },
+    })
+    expect(issues).toEqual([])
+    expect(entries[0]?.config && 'oauth' in entries[0].config ? entries[0].config.oauth : undefined).toEqual({
+      credentialKey: 'mcp-client/acme',
+      clientId: 'public-client',
+      scope: 'mcp:tools',
+      requestTimeoutMs: 1234,
+      authorizationTimeoutMs: 5678,
+    })
+  })
+
+  it('refuses oauth on stdio and beside an Authorization header', () => {
+    const stdio = document({
+      local: { command: 'npx', oauth: { credentialKey: 'mcp-client/local' } },
+    })
+    expect(stdio.entries[0]?.errorCode).toBe('parse.entry.oauthRequiresHttp')
+
+    const header = document({
+      remote: {
+        url,
+        headers: { authorization: 'Bearer token' },
+        oauth: { credentialKey: 'mcp-client/remote' },
+      },
+    })
+    expect(header.entries[0]?.errorCode).toBe('parse.entry.oauthWithAuthorization')
+    expect(header.entries[0]?.config).toBeUndefined()
+  })
+
+  it('refuses a malformed oauth block or field', () => {
+    const block = document({ remote: { url, oauth: 'oauth' } })
+    expect(block.entries[0]?.errorCode).toBe('parse.entry.badOauth')
+
+    const key = document({ remote: { url, oauth: { credentialKey: 'acme' } } })
+    expect(key.entries[0]?.errorCode).toBe('parse.entry.badOauthCredentialKey')
+
+    for (const oauth of [
+      { credentialKey: 'mcp-client/remote', clientId: '' },
+      { credentialKey: 'mcp-client/remote', scope: 1 },
+      { credentialKey: 'mcp-client/remote', requestTimeoutMs: 0 },
+      { credentialKey: 'mcp-client/remote', authorizationTimeoutMs: 1.5 },
+    ]) {
+      const malformed = document({ remote: { url, oauth } })
+      expect(malformed.entries[0]?.errorCode).toBe('parse.entry.badOauthField')
+      expect(malformed.entries[0]?.error).toContain('"oauth.')
+    }
+  })
+})
